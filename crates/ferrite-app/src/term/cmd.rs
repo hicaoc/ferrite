@@ -154,8 +154,41 @@ pub(crate) fn fmt_into(m: &mut dyn Out, t: &str, args: &[Arg]) {
                 Some(Arg::S(s)) => m.put(s.as_bytes()),
                 Some(Arg::T(x)) => m.put(crate::text::load(*x).as_bytes()),
                 Some(Arg::B(b)) => {
-                    for &c in *b {
-                        m.put(&[if (0x20..0x7F).contains(&c) { c } else { b'?' }]);
+                    let mut s = *b;
+                    while !s.is_empty() {
+                        match core::str::from_utf8(s) {
+                            Ok(valid) => {
+                                for ch in valid.chars() {
+                                    if ch.is_control() {
+                                        m.put(b"?");
+                                    } else {
+                                        let mut enc = [0u8; 4];
+                                        m.put(ch.encode_utf8(&mut enc).as_bytes());
+                                    }
+                                }
+                                break;
+                            }
+                            Err(e) => {
+                                let ok = e.valid_up_to();
+                                if ok > 0 {
+                                    // SAFETY: `ok` is guaranteed valid UTF-8.
+                                    let valid = unsafe { core::str::from_utf8_unchecked(&s[..ok]) };
+                                    for ch in valid.chars() {
+                                        if ch.is_control() {
+                                            m.put(b"?");
+                                        } else {
+                                            let mut enc = [0u8; 4];
+                                            m.put(ch.encode_utf8(&mut enc).as_bytes());
+                                        }
+                                    }
+                                }
+                                let bad = e.error_len().unwrap_or(s.len() - ok);
+                                for _ in 0..bad {
+                                    m.put(b"?");
+                                }
+                                s = &s[ok + bad..];
+                            }
+                        }
                     }
                 }
                 None => {}
@@ -375,7 +408,7 @@ fn on_off(v: &[u8], what: &str, t: &mut Toks) -> Result<bool, No> {
     }
 }
 
-/// A quoted name, unescaped, up to `N` characters of printable ASCII.
+/// A quoted name, unescaped, up to `N` bytes of printable ASCII or UTF-8 CJK.
 fn unquote<const N: usize>(q: &[u8], what: &str, t: &mut Toks) -> Result<Buf<N>, No> {
     let mut b = Buf::<N>::new();
     let mut i = 0;
@@ -386,14 +419,14 @@ fn unquote<const N: usize>(q: &[u8], what: &str, t: &mut Toks) -> Result<Buf<N>,
         } else {
             q[i]
         };
-        if !(0x20..0x7F).contains(&c) {
-            return Err(no!(t, "{}: letters, digits and punctuation only", what));
-        }
         if b.len() == N {
             return Err(no!(t, "{}: {} characters at most", what, N));
         }
         b.push(&[c]);
         i += 1;
+    }
+    if !ferrite_core::name::valid_utf8_name(b.as_bytes()) {
+        return Err(no!(t, "{}: letters, digits and punctuation only", what));
     }
     Ok(b)
 }

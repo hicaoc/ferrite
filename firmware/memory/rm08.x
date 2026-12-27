@@ -5,6 +5,7 @@
  * puts them back: tools/rm08.py stock-image). */
 MEMORY
 {
-  FLASH : ORIGIN = 0x08004000, LENGTH = 944K
-  RAM   : ORIGIN = 0x20000000, LENGTH = 96K
+  FLASH   : ORIGIN = 0x08004000, LENGTH = 944K
+  RAM     : ORIGIN = 0x20000000, LENGTH = 96K
+  OTA_RAM : ORIGIN = 0x20017000, LENGTH = 4K
 }

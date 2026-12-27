@@ -321,6 +321,9 @@ impl Term {
             (Seq::None, 0x03) => K::CtrlC,
             (Seq::None, 0x0C) => K::CtrlL,
             (Seq::None, 0x20..=0x7E) => K::Ch(b),
+            // UTF-8 leading byte, or continuation byte following a UTF-8 byte on the line (ignores stray 0x80)
+            (Seq::None, 0xC2..=0xF4) => K::Ch(b),
+            (Seq::None, 0x80..=0xBF) if self.clen > 0 && self.cbuf[self.clen as usize - 1] >= 0x80 => K::Ch(b),
             _ => return,
         };
         self.key(k);
@@ -344,7 +347,7 @@ impl Term {
                     self.pending = true;
                 }
             }
-            b'\t' | 0x20..=0x7E => {
+            b'\t' | 0x20..=0x7E | 0x80..=0xF4 => {
                 if (self.clen as usize) < cmd::LINE_MAX {
                     self.cbuf[self.clen as usize] = if b == b'\t' { b' ' } else { b };
                     self.clen += 1;
@@ -375,7 +378,12 @@ impl Term {
                 }
             }
             K::Esc => self.clen = 0,
-            K::Bs => self.clen = self.clen.saturating_sub(1),
+            K::Bs if self.clen > 0 => {
+                self.clen -= 1;
+                while self.clen > 0 && (self.cbuf[self.clen as usize] & 0xC0) == 0x80 {
+                    self.clen -= 1;
+                }
+            }
             K::Up if self.clen == 0 => self.clen = self.clast,
             K::Ch(c) if (self.clen as usize) < cmd::LINE_MAX => {
                 if self.clen < self.clast {

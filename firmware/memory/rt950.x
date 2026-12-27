@@ -5,6 +5,7 @@
  * 948 KB, so an image that would not run doesn't link. tools/btf.py (FERRITE_MAX) and tools/flash.py check the same. */
 MEMORY
 {
-  FLASH : ORIGIN = 0x08003000, LENGTH = 948K
-  RAM   : ORIGIN = 0x20000000, LENGTH = 96K
+  FLASH   : ORIGIN = 0x08003000, LENGTH = 948K
+  RAM     : ORIGIN = 0x20000000, LENGTH = 96K
+  OTA_RAM : ORIGIN = 0x20017000, LENGTH = 4K
 }

@@ -8,4 +8,6 @@ fn every_part_is_on_the_simulators_chip() {
     let mut b = [0u8; 4];
     assert!(ferrite_core::part::read_body(&ferrite_core::part::SYMBOLS, 0, &mut b));
     assert_eq!(&b, b"APSY");
+    assert!(ferrite_core::part::read_body(&ferrite_core::part::CJK, 0, &mut b));
+    assert_eq!(&b, b"CJKF");
 }

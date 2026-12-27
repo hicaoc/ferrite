@@ -255,10 +255,36 @@ pub(crate) fn tap(b: &mut Buf<16>, max: usize, mode: u8, d: u8, last: u8, at: u3
     (d + 1, now)
 }
 
-/// BACK in a text: the last character goes.
+/// Length in bytes of the last UTF-8 character in `s` (0 if empty).
+fn prev_char_len(s: &[u8]) -> usize {
+    let mut i = s.len();
+    if i == 0 {
+        return 0;
+    }
+    i -= 1;
+    while i > 0 && (s[i] & 0xC0) == 0x80 {
+        i -= 1;
+    }
+    s.len() - i
+}
+
+/// Length in bytes of the first UTF-8 character in `s` (0 if empty).
+fn first_char_len(s: &[u8]) -> usize {
+    if s.is_empty() {
+        return 0;
+    }
+    let mut i = 1;
+    while i < s.len() && (s[i] & 0xC0) == 0x80 {
+        i += 1;
+    }
+    i
+}
+
+/// BACK in a text: the last UTF-8 character goes.
 pub(crate) fn delete(b: &mut Buf<16>) {
-    let n = b.len().saturating_sub(1);
-    *b = Buf::from(&b.as_bytes()[..n]);
+    let s = b.as_bytes();
+    let n = s.len() - prev_char_len(s);
+    *b = Buf::from(&s[..n]);
 }
 
 // The drawing, one file per UI (ui/UI-LAYERS.md). Its contract: `render`.
@@ -285,17 +311,20 @@ impl View for Text {
         let mut s = self;
         // TEXT-12: the keys work on the text before the cursor; what is after it is put back after.
         let n = app.text.len();
-        let k = (s.tail as usize).min(n);
+        let mut k = (s.tail as usize).min(n);
+        while k > 0 && k < n && (app.text.as_bytes()[n - k] & 0xC0) == 0x80 {
+            k += 1;
+        }
         let after = Buf::<16>::from(&app.text.as_bytes()[n - k..]);
         app.text = Buf::from(&app.text.as_bytes()[..n - k]);
         let max = self.to.max() - k;
         match (e.key, e.press) {
             (Key::Left, Press::Short | Press::Repeat) => {
-                s.tail = (k + !app.text.is_empty() as usize) as u8;
+                s.tail = (k + prev_char_len(app.text.as_bytes())) as u8;
                 s.last = 0;
             }
             (Key::Right, Press::Short | Press::Repeat) => {
-                s.tail = k.saturating_sub(1) as u8;
+                s.tail = k.saturating_sub(first_char_len(after.as_bytes())) as u8;
                 s.last = 0;
             }
             (Key::Digit(d), Press::Short) => {
@@ -526,5 +555,22 @@ mod tests {
         assert_eq!(b.as_bytes(), b"1");
         tap(&mut b, 9, t.keys(), 1, l, a, 200);
         assert_eq!(b.as_bytes(), b"-");
+    }
+
+    /// UTF-8 CJK channel names delete and move the cursor by whole characters, never splitting a multi-byte char.
+    #[test]
+    fn utf8_delete_and_cursor_move_whole_chars() {
+        let s: [u8; 7] = [0xE5, 0x8C, 0x97, 0xE4, 0xBA, 0xAC, b'1']; // "北京1"
+        let mut b = Buf::<16>::from(&s);
+        assert_eq!(prev_char_len(b.as_bytes()), 1);
+        delete(&mut b);
+        assert_eq!(b.as_bytes(), &s[..6]); // "北京"
+        assert_eq!(prev_char_len(b.as_bytes()), 3);
+        delete(&mut b);
+        assert_eq!(b.as_bytes(), &s[..3]); // "北"
+        delete(&mut b);
+        assert!(b.is_empty());
+        assert_eq!(first_char_len(&s[3..]), 3);
+        assert_eq!(first_char_len(&s[6..]), 1);
     }
 }

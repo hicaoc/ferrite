@@ -117,7 +117,17 @@ fn nib(bits: &[u8], k: usize) -> u8 {
 }
 
 pub fn text4_width(s: &[u8], f: &Font4) -> i32 {
-    Chars(s).map(|c| glyph4(f, c).adv()).sum()
+    let mut w = 0;
+    for c in Chars(s) {
+        if let Some(g) = f.glyph(c).filter(|g| g.adv() != 0) {
+            w += g.adv();
+        } else if c >= 0x2000 && crate::cjk::has(c) {
+            w += crate::cjk::metrics(f).adv;
+        } else {
+            w += glyph4(f, c).adv();
+        }
+    }
+    w
 }
 
 /// Where the drawn pixels of s start and end, from the pen position: centring on these puts the ink in the
@@ -125,12 +135,25 @@ pub fn text4_width(s: &[u8], f: &Font4) -> i32 {
 pub fn text4_ink(s: &[u8], f: &Font4) -> Option<(i32, i32)> {
     let (mut pen, mut ink) = (0, None::<(i32, i32)>);
     for c in Chars(s) {
-        let g = glyph4(f, c);
-        if g.w() != 0 {
-            let (l, r) = (pen + g.x(), pen + g.x() + g.w()); // (glyphs are cut to their ink)
+        if let Some(g) = f.glyph(c).filter(|g| g.adv() != 0) {
+            if g.w() != 0 {
+                let (l, r) = (pen + g.x(), pen + g.x() + g.w()); // (glyphs are cut to their ink)
+                ink = Some(ink.map_or((l, r), |(x, y)| (x.min(l), y.max(r))));
+            }
+            pen += g.adv();
+        } else if c >= 0x2000 && crate::cjk::has(c) {
+            let m = crate::cjk::metrics(f);
+            let (l, r) = (pen + m.x, pen + m.x + m.w);
             ink = Some(ink.map_or((l, r), |(x, y)| (x.min(l), y.max(r))));
+            pen += m.adv;
+        } else {
+            let g = glyph4(f, c);
+            if g.w() != 0 {
+                let (l, r) = (pen + g.x(), pen + g.x() + g.w());
+                ink = Some(ink.map_or((l, r), |(x, y)| (x.min(l), y.max(r))));
+            }
+            pen += g.adv();
         }
-        pen += g.adv();
     }
     ink
 }
@@ -149,14 +172,47 @@ pub struct RleAt {
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
 #[cfg_attr(target_os = "none", optimize(speed))] // a hot loop, kept out of the outliner (ferrite#765)
-pub(crate) fn text_row(line: &mut [u16], lut: &[u16; 16], s: &[u8], f: &Font4, x: i32, x0: i32, baseline: i32, row: i32, rle: &mut RleAt, mut win: Option<&mut Win>) {
+pub(crate) fn text_row(
+    line: &mut [u16],
+    lut: &[u16; 16],
+    s: &[u8],
+    f: &Font4,
+    x: i32,
+    x0: i32,
+    baseline: i32,
+    row: i32,
+    rle: &mut RleAt,
+    mut win: Option<&mut Win>,
+    mut cjk: Option<&mut crate::cjk::Cache>,
+) {
     let n = line.len();
     let x1 = x0 + n as i32;
     let mut cov = [0u8; W as usize];
     let mut grow = [0u8; RLE_W];
     let mut pen = x;
     for (k, c) in Chars(s).enumerate() {
-        let g = glyph4(f, c);
+        let found = f.glyph(c).filter(|g| g.adv() != 0);
+        if found.is_none() && c >= 0x2000 {
+            if let Some(bits) = cjk.as_deref_mut().and_then(|cache| cache.get(c)) {
+                let m = crate::cjk::metrics(f);
+                let gy = row - (baseline + m.y);
+                if gy >= 0 && gy < m.h {
+                    for i in 0..m.w {
+                        let px = pen + m.x + i;
+                        if px >= x0 && px < x1 {
+                            let a = crate::cjk::alpha(bits, m.small, i, gy);
+                            if a > 0 {
+                                let slot = &mut cov[(px - x0) as usize];
+                                *slot = (*slot).max(a);
+                            }
+                        }
+                    }
+                }
+                pen += m.adv;
+                continue;
+            }
+        }
+        let g = found.unwrap_or_else(|| glyph4(f, c));
         let gy = row - (baseline + g.y());
         if gy >= 0 && gy < g.h() && f.rle {
             let (mut p, mut d) = if k < RLE_CHARS { (rle.at[k] as usize, rle.done[k] as i32) } else { (0, 0) };
@@ -208,13 +264,50 @@ pub(crate) fn text_row(line: &mut [u16], lut: &[u16; 16], s: &[u8], f: &Font4, x
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(target_os = "none", optimize(speed))] // a hot loop, kept out of the outliner (ferrite#765)
-fn text_rows_part(line: &mut [u16], lut: &[u16; 16], s: &[u8], f: &Font4, (x, x0, baseline): (i32, i32, i32), (y0, y1): (i32, i32), at: &mut RleAt, push: &mut dyn FnMut(&[u16])) {
+fn text_rows_part(
+    line: &mut [u16],
+    lut: &[u16; 16],
+    s: &[u8],
+    f: &Font4,
+    (x, x0, baseline): (i32, i32, i32),
+    (y0, y1): (i32, i32),
+    at: &mut RleAt,
+    mut cjk: Option<&mut crate::cjk::Cache>,
+    push: &mut dyn FnMut(&[u16]),
+) {
     let mut slot = core::mem::MaybeUninit::uninit();
     let win = Win::zeroed_in(&mut slot);
     for row in y0..y1 {
         win.rows = (y1 - row) as u16;
-        text_row(line, lut, s, f, x, x0, baseline, row, at, Some(&mut *win));
+        text_row(line, lut, s, f, x, x0, baseline, row, at, Some(&mut *win), cjk.as_deref_mut());
         push(line);
+    }
+}
+
+/// Rows y0..y1 of a line containing non-ASCII bytes that may need CJK glyphs: keeps the small [`crate::cjk::Cache`]
+/// out of pure-ASCII draw frames.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn text_rows_cjk(
+    line: &mut [u16],
+    lut: &[u16; 16],
+    s: &[u8],
+    f: &Font4,
+    pos: (i32, i32, i32),
+    rows: (i32, i32),
+    at: &mut RleAt,
+    from_part: bool,
+    push: &mut dyn FnMut(&[u16]),
+) {
+    let mut cache = crate::cjk::Cache::new();
+    if from_part && s.iter().any(|&b| b < 0x80) {
+        text_rows_part(line, lut, s, f, pos, rows, at, Some(&mut cache), push);
+    } else {
+        let (x, x0, baseline) = pos;
+        for row in rows.0..rows.1 {
+            text_row(line, lut, s, f, x, x0, baseline, row, at, None, Some(&mut cache));
+            push(line);
+        }
     }
 }
 
@@ -445,11 +538,15 @@ pub trait Gfx: Panel {
             return w; // LINK-19.5: the listener reads the text; nothing to paint
         }
         let t0 = crate::prof::now();
-        if crate::names::from_part(f) {
-            text_rows_part(&mut line[..n], &lut, s, f, (x, x0, baseline), (y0, y1), at, &mut |l| self.push_buf(l));
+        let from_part = crate::names::from_part(f);
+        if s.iter().any(|&b| b >= 0xE2) {
+            // UTF-8 code points >= U+2000 start with 0xE2..=0xEF (3 bytes): only those can hit the CJK fallback
+            text_rows_cjk(&mut line[..n], &lut, s, f, (x, x0, baseline), (y0, y1), at, from_part, &mut |l| self.push_buf(l));
+        } else if from_part {
+            text_rows_part(&mut line[..n], &lut, s, f, (x, x0, baseline), (y0, y1), at, None, &mut |l| self.push_buf(l));
         } else {
             for row in y0..y1 {
-                text_row(&mut line[..n], &lut, s, f, x, x0, baseline, row, at, None);
+                text_row(&mut line[..n], &lut, s, f, x, x0, baseline, row, at, None, None);
                 self.push_buf(&line[..n]);
             }
         }
@@ -860,5 +957,23 @@ mod tests {
         fb.line(30, 50, 30, 40, 0x2222);
         assert_eq!((fb.at(20, 40), fb.at(10, 35), fb.at(30, 45)), (0x2222, 0x2222, 0x2222));
         assert_eq!((10..=20).filter(|&x| (35..=40).any(|y| fb.at(x, y) == 0x2222)).count(), 11, "a pixel in every column");
+    }
+
+    /// CJK UTF-8 text measures and renders via the CJK SPI font fallback in both body (12x12) and name (16x16) fonts,
+    /// including mixed ASCII + Chinese strings.
+    #[test]
+    fn cjk_renders_and_measures() {
+        let cn = "北京VHF中继".as_bytes();
+        for f in [&BODY, &NAME_26, &NAME_22] {
+            let m = crate::cjk::metrics(f);
+            let want_w = 4 * m.adv + text4_width(b"VHF", f);
+            assert_eq!(text4_width(cn, f), want_w);
+            assert!(text4_ink(cn, f).is_some());
+            let (mut fb_cn, mut fb_q) = (FrameBuffer::new(), FrameBuffer::new());
+            fb_cn.text4(10, 100, cn, f, TEXT, BG);
+            fb_q.text4(10, 100, b"??VHF??", f, TEXT, BG);
+            let diff = (0..W).flat_map(|x| (60..115).map(move |y| (x, y))).filter(|&(x, y)| fb_cn.at(x, y) != fb_q.at(x, y)).count();
+            assert!(diff > 40, "CJK glyphs should render real bitmaps, not '?' (diff={diff})");
+        }
     }
 }

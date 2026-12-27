@@ -27,6 +27,8 @@ mod debug;
 mod display;
 #[allow(dead_code)] // the prototype's HAL, carried over whole; not every part has a user yet
 mod hal;
+#[cfg(not(feature = "radio-rm08"))]
+mod ota_ram;
 mod report;
 mod restart;
 #[allow(dead_code)]

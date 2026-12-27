@@ -394,6 +394,14 @@ impl Ports {
         self.links[0].take_restore()
     }
 
+    /// Wireless / Bluetooth OTA `BEGIN` accepted on either port, once, with its port, seq and metadata.
+    pub fn take_ota(&mut self) -> Option<(Port, u8, ferrite_core::ota::Meta)> {
+        if let Some((seq, meta)) = self.links[0].take_ota() {
+            return Some((Port::Cable, seq, meta));
+        }
+        self.links[1].take_ota().map(|(seq, meta)| (Port::Bt, seq, meta))
+    }
+
     /// The cable session's `HELLO`s (LINK-11: a new rate stays once one arrives at it).
     pub fn hellos(&self) -> u16 {
         self.links[0].hellos()

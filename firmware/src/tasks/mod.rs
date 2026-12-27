@@ -18,6 +18,8 @@ pub mod link;
 #[path = "../board/rm08_bt.rs"]
 pub mod bt08;
 pub mod radio;
+#[cfg(not(feature = "radio-rm08"))]
+pub mod ota;
 pub mod restore;
 pub mod sstv;
 pub mod ui;

@@ -129,6 +129,9 @@ SECTIONS
     *(.text.*7ferrite5tasks4sstv*);
     *(.text.*7ferrite5tasks5acars*);
     *(.text.*7ferrite5tasks6decode*);
+    *(.text.*7ferrite5tasks3ota*);
+    *(.text.*12ferrite_core7inflate*);
+    *(.text.*12ferrite_core3ota*);
     /* The APRS task (run by the UI task) and the APRS library it parses and builds frames with; the modem
      * (uafsk) stays fast: the DSP task runs it. `5uaprs?*`, not `5uaprs*`: a core generic made for uaprs ends in
      * `5uaprs` (its crate suffix) and LLVM's function merging can hand that one copy to fast callers (the Radio and
@@ -196,7 +199,20 @@ SECTIONS
     . = ALIGN(4);
     __eslow_text = .;
   } > FLASH
+
+  /* Bluetooth OTA RAM-resident flasher (RT-950 Pro): VMA at top 4 KB of SRAM (0x20017000), LMA in slow flash.
+   * Only copied into SRAM right before self-flashing after all interrupts stop; 0 B normal RAM cost. */
+  .ota_ram : ALIGN(4)
+  {
+    __sota_ram = .;
+    KEEP(*(.ota_ram .ota_ram.*));
+    . = ALIGN(4);
+    __eota_ram = .;
+  } > OTA_RAM AT > FLASH
+  __siota_ram = LOADADDR(.ota_ram);
 } INSERT AFTER .rodata;
+
+ASSERT(__eota_ram <= 0x20018000, ".ota_ram runs past end of 96 KB SRAM (0x20018000)");
 
 /* The fast-flash budget: everything from the image start to the end of .fast_ui (vectors, the gaps by the tags,
  * .text, .rodata, .fast_ui). Set Oct 13, 2026 at the tx build's use (141.5 KB; the receive-only build 127.6 KB)

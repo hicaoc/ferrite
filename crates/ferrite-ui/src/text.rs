@@ -46,11 +46,22 @@ impl<const N: usize> Buf<N> {
     }
 }
 
-/// The one copy of `push` for every size: appends what of s fits after b[..n], keeping n <= b.len().
+/// The one copy of `push` for every size: appends what of s fits after b[..n], keeping n <= b.len() without
+/// splitting a multi-byte UTF-8 character.
 #[inline(never)]
 fn push(b: &mut [MaybeUninit<u8>], n: &mut usize, s: &[u8]) {
     let at = (*n).min(b.len());
-    let take = s.len().min(b.len() - at);
+    let mut take = s.len().min(b.len() - at);
+    if take < s.len() && take > 0 && (s[take] & 0xC0) == 0x80 {
+        // Don't split a UTF-8 code point across the buffer boundary.
+        let mut back = take - 1;
+        while back > 0 && take - back < 4 && (s[back] & 0xC0) == 0x80 {
+            back -= 1;
+        }
+        if (0xC2..=0xF4).contains(&s[back]) {
+            take = back;
+        }
+    }
     // SAFETY: at + take <= b.len() and take <= s.len(); u8 and MaybeUninit<u8> share a layout; s cannot overlap b
     // (s is shared, b is borrowed mutably).
     unsafe { core::ptr::copy_nonoverlapping(s.as_ptr(), b.as_mut_ptr().add(at).cast::<u8>(), take) };
@@ -227,12 +238,35 @@ impl uDisplay for Plus {
     }
 }
 
-/// Bytes that are text in C (`%s` of a char array): printable ASCII as is, anything else as '?'.
+/// Bytes that are text in C (`%s` of a char array): printable ASCII and valid UTF-8 as is, control or invalid bytes as '?'.
 pub struct Bytes<'a>(pub &'a [u8]);
 impl uDisplay for Bytes<'_> {
     fn fmt<W: uWrite + ?Sized>(&self, f: &mut Formatter<'_, W>) -> Result<(), W::Error> {
-        for &c in self.0 {
-            f.write_char(if (0x20..0x7F).contains(&c) { c as char } else { '?' })?;
+        let mut s = self.0;
+        while !s.is_empty() {
+            match core::str::from_utf8(s) {
+                Ok(valid) => {
+                    for ch in valid.chars() {
+                        f.write_char(if ch.is_control() { '?' } else { ch })?;
+                    }
+                    break;
+                }
+                Err(e) => {
+                    let ok = e.valid_up_to();
+                    if ok > 0 {
+                        // SAFETY: `ok` is guaranteed valid UTF-8 by `Utf8Error::valid_up_to`.
+                        let valid = unsafe { core::str::from_utf8_unchecked(&s[..ok]) };
+                        for ch in valid.chars() {
+                            f.write_char(if ch.is_control() { '?' } else { ch })?;
+                        }
+                    }
+                    let bad = e.error_len().unwrap_or(s.len() - ok);
+                    for _ in 0..bad {
+                        f.write_char('?')?;
+                    }
+                    s = &s[ok + bad..];
+                }
+            }
         }
         Ok(())
     }

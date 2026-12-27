@@ -662,4 +662,16 @@ mod tests {
         old[62..64].copy_from_slice(&crc.to_le_bytes());
         assert_eq!(ch_decode(4, &old).map(|c| (c.end_tone(), c.tail())), Some((0, 0)), "out of range: Global");
     }
+
+    /// UTF-8 Chinese channel names survive a full record encode/decode round trip cleanly.
+    #[test]
+    fn cjk_channel_name_round_trip() {
+        let mut c = channel(9, 0, 43_850_000, "", DEFAULT_CFG);
+        c.set_name("北京中继台".as_bytes());
+        assert_eq!(c.name(), "北京中继台".as_bytes());
+        let b = ch_encode(&c, &[0xFF; CH_LEN]);
+        let d = ch_decode(9, &b).expect("valid record");
+        assert_eq!(d.name(), "北京中继台".as_bytes());
+        assert_eq!(d, c);
+    }
 }

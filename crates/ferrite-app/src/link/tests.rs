@@ -2306,8 +2306,41 @@ fn raw_data_shapes_ranges_and_ports() {
     assert_eq!(pc.ask(msg::DATA_WRITE, &[ERASE, 0, 0, 1, 0]).0, Status::Busy as u8, "no store to queue it");
     assert_eq!(pc.ask(msg::DATA_WRITE, &[STAMP, 4, 0]).0, Status::Invalid as u8);
     let mut bt = Pc::new(false);
-    assert_eq!(bt.ask(msg::DATA_WRITE, &[ERASE, 0, 0, 1, 0]).0, Status::Refused as u8, "never over Bluetooth");
+    assert_eq!(bt.ask(msg::DATA_WRITE, &[ERASE, 0, 0, 1, 0]).0, Status::Busy as u8, "allowed over Bluetooth (no store to queue here)");
+    assert_eq!(bt.ask(msg::DATA_WRITE, &[ERASE, 0, 0, 0x30, 0]).0, Status::Refused as u8, "update area still refused on Bluetooth");
     assert_eq!(bt.ask(msg::DATA_READ, &[READ, 0, 0, 0, 0, 16]).0, Status::NotFound as u8, "reads go on over Bluetooth");
+}
+
+#[test]
+fn ota_begin_checks() {
+    use ferrite_core::ota::{Meta, OP_BEGIN};
+    let m = Meta { raw_len: 768 * 1024, comp_len: 590 * 1024, raw_sha256: [0x11; 32], comp_sha256: [0x22; 32] };
+    let mut p = std::vec![OP_BEGIN];
+    p.extend_from_slice(&m.raw_len.to_le_bytes());
+    p.extend_from_slice(&m.comp_len.to_le_bytes());
+    p.extend_from_slice(&m.raw_sha256);
+    p.extend_from_slice(&m.comp_sha256);
+
+    // Bluetooth with PIN lock requires AUTH first.
+    let mut bt = Pc::new(false);
+    (bt.app.set.pin, bt.app.set.pin_len, bt.app.set.pin_mode) = (1234, 4, 1);
+    assert_eq!(bt.ask(msg::OTA, &p).0, Status::NotAuthorised as u8);
+    assert_eq!(bt.ask(msg::AUTH, b"1234").0, Status::Ok as u8);
+
+    // Battery below 50% is refused with Invalid.
+    bt.dev.battery_mv = 7400;
+    bt.dev.battery_pct = 35;
+    assert_eq!(bt.ask(msg::OTA, &p).0, Status::Invalid as u8);
+
+    // Battery >= 50% accepts BEGIN and hands off to tasks::ota (no immediate reply from Session).
+    bt.dev.battery_pct = 80;
+    let mut w = [0u8; MAX_WIRE];
+    let n = wire::build(msg::OTA, 7, &p, &mut w).unwrap();
+    bt.raw(&w[..n]);
+    let mut out = Wire(Vec::new());
+    bt.link.poll(&mut bt.app, &bt.st, &bt.dev, &LiveAll::default(), bt.now + 10, &mut out);
+    assert!(out.0.is_empty(), "tasks::ota sends the BEGIN answer after store drains");
+    assert_eq!(bt.link.take_ota(), Some((7, m)));
 }
 
 /// LINK-73, LINK-8, HF-18: `SSB_WRITE`'s shapes are checked before the store is asked: only the known stock patch's
@@ -2357,7 +2390,10 @@ fn raw_data_part_mark() {
     pc.ask(msg::DATA_WRITE, &[ERASE, 0, 0, 9, 0]);
     assert!(!pc.app.update_checking, "a write: writing");
     let mut bt = Pc::new(false);
-    assert_eq!(bt.ask(msg::DATA_WRITE, &[PART, 1, 1]).0, Status::Refused as u8, "the cable only, as every raw write");
+    (bt.app.set.pin, bt.app.set.pin_len, bt.app.set.pin_mode) = (1234, 4, 1);
+    assert_eq!(bt.ask(msg::DATA_WRITE, &[PART, 1, 1]).0, Status::NotAuthorised as u8, "Bluetooth: PIN first");
+    assert_eq!(bt.ask(msg::AUTH, b"1234").0, Status::Ok as u8);
+    assert_eq!(bt.ask(msg::DATA_WRITE, &[PART, 1, 1]).0, Status::Ok as u8, "allowed over Bluetooth past PIN");
 }
 
 /// CHAN-12.1: a zone deleted over the link leaves no slot in it, as the radio's own delete does, so a later edit
@@ -2890,4 +2926,35 @@ fn streamed_heard_keeps_the_symbols() {
         }
     }
     assert!(stations >= 1);
+}
+
+/// UTF-8 Chinese channel names round-trip over the binary link protocol (`WRITE_MANY` / `READ_MANY`) and render
+/// with real CJK glyphs on Home.
+#[test]
+fn cjk_channel_names_over_the_link_and_home_render() {
+    // "北京中继台" in UTF-8 (15 bytes, fits in 16-byte channel name)
+    let cn: [u8; 15] = [0xE5, 0x8C, 0x97, 0xE4, 0xBA, 0xAC, 0xE4, 0xB8, 0xAD, 0xE7, 0xBB, 0xA7, 0xE5, 0x8F, 0xB0];
+    let mut pc = Pc::new(true);
+    let (got, _) = pc.read_all(what::CHANNEL, 1);
+    let mut rec = got[0].1.clone();
+    rec[8..24].fill(0);
+    rec[8..8 + cn.len()].copy_from_slice(&cn);
+    assert_eq!(pc.write_many(what::CHANNEL, &[(got[0].0, rec)]).0, 0);
+    // Apply the queued write to the sample store, then read it back over the link.
+    let ch = pc.st.get(got[0].0).expect("channel stored");
+    assert_eq!(ch.name(), &cn);
+    let (got2, _) = pc.read_all(what::CHANNEL, 1);
+    assert_eq!(&got2[0].1[8..8 + cn.len()], &cn);
+    // Invalid UTF-8 bytes are still rejected by the link protocol.
+    let mut bad = got2[0].1.clone();
+    bad[8] = 0xC3;
+    bad[9] = b'a';
+    assert_eq!(pc.write_many(what::CHANNEL, &[(got[0].0, bad)]).0, Status::Invalid as u8);
+    // Render the channel name via NAME_26 and UI_12 and verify it draws real CJK bitmaps (not '?').
+    use ferrite_ui::fb::FrameBuffer;
+    use ferrite_ui::gfx::{Gfx, BG, TEXT};
+    let (mut fb_cn, mut fb_q) = (FrameBuffer::new(), FrameBuffer::new());
+    fb_cn.text4(10, 60, ch.name(), &ferrite_ui::assets::NAME_26, TEXT, BG);
+    fb_q.text4(10, 60, b"?????", &ferrite_ui::assets::NAME_26, TEXT, BG);
+    assert_ne!(fb_cn.px, fb_q.px);
 }

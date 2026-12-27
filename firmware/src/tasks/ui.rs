@@ -1027,6 +1027,13 @@ pub async fn task() {
                 let run = super::restore::run(store, &mut lcd, seq, app.settings().leds != 0); // DISP-30: LEDs per 0 7 6
                 super::last(ports, run).await;
             }
+            // Wireless / Bluetooth OTA (RT-950 Pro): stages compressed image in SPI flash, verifies, flashes from RAM.
+            #[cfg(not(feature = "radio-rm08"))]
+            if let Some((port, seq, meta)) = ports.take_ota() {
+                send_shutdown(app, &mut held).await;
+                let run = super::ota::run(store, &mut lcd, port, seq, meta, app.settings().leds != 0);
+                super::last(ports, run).await;
+            }
             if ports.take_reboot() {
                 // LINK-24: the radio quiet, everything written (at most 3 s; 15 s after raw writes, whose queue
                 // can hold 8 erases and the stamp: LINK-62, decision 339), the answer out, then a system reset: the

@@ -130,6 +130,8 @@ pub struct Session {
     /// `STOCK_RESTORE`'s `START` was accepted (BACKUP-7, decision 261): its seq, for the caller, which answers it
     /// once the radio has stopped and then serves the restore itself.
     restore: Option<u8>,
+    /// Wireless / Bluetooth OTA `BEGIN` was accepted (RT-950 Pro): seq and metadata, for the caller.
+    ota: Option<(u8, ferrite_core::ota::Meta)>,
     hellos: u16,
     /// Who this session is for remote PTT and keys: [`crate::remote::BY_CABLE`] (trusted) or [`crate::remote::BY_BT`].
     by: u8,
@@ -216,6 +218,7 @@ impl Session {
             baud: None,
             reboot: false,
             restore: None,
+            ota: None,
             hellos: 0,
             by: if trusted { crate::remote::BY_CABLE } else { crate::remote::BY_BT },
             closed: None,
@@ -254,6 +257,7 @@ impl Session {
         self.lz = false; // LINK-51: the shared block goes back
         self.audio = 0; // LINK-13.5: listening ends with the connection
         self.ssb = None; // LINK-73: a patch half sent is begun again
+        self.ota = None;
         self.unsubscribe(); // LINK-46: events end with the connection
     }
 
@@ -359,6 +363,11 @@ impl Session {
     /// restore from then on ([`ferrite_core::restore`]); this session sent no answer.
     pub fn take_restore(&mut self) -> Option<u8> {
         self.restore.take()
+    }
+
+    /// Wireless / Bluetooth OTA `BEGIN` accepted, once, with its seq and metadata.
+    pub fn take_ota(&mut self) -> Option<(u8, ferrite_core::ota::Meta)> {
+        self.ota.take()
     }
 
     /// `HELLO`s handled so far.
@@ -469,6 +478,13 @@ impl Session {
                     self.restore = Some(seq); // the caller answers (BACKUP-7)
                     (self.have, self.rn) = (false, 0);
                     return;
+                }
+                if ty == msg::OTA && ans[0] == Status::Ok as u8 {
+                    if let Some(ferrite_core::ota::Req::Begin(meta)) = ferrite_core::ota::parse(&p[..pl]) {
+                        self.ota = Some((seq, meta));
+                        (self.have, self.rn) = (false, 0);
+                        return;
+                    }
                 }
                 match &mut self.many {
                     Some(m) => {
@@ -629,8 +645,8 @@ impl Session {
                 data_read(st, p, &mut o)
             }
             msg::CLOCK => clock(app, p, &mut o), // LINK-65
-            // LINK-60: raw writes from the cable only, not while the other port writes
-            msg::DATA_WRITE if self.by != crate::remote::BY_CABLE => Status::Refused,
+            // LINK-60: raw SPI writes (past AUTH above, bounded by layout::writable), not while the other port writes.
+            // Enabled on Bluetooth too so wireless OTA can update changed SPI parts after MCU flashing.
             msg::DATA_WRITE if self.other_writing => Status::Busy,
             msg::DATA_WRITE if p.first() == Some(&ferrite_core::link::data::PART) => match p {
                 // UPD-16.2: which part the installer writes now, for the Updating page
@@ -661,6 +677,27 @@ impl Session {
             msg::STOCK_RESTORE if app.radio.keyed.is_some() || live.tx.keyed || self.other_writing => Status::Busy,
             msg::STOCK_RESTORE if p != [ferrite_core::restore::START] => Status::BadArg,
             msg::STOCK_RESTORE => Status::Ok,
+            // Wireless / Bluetooth OTA (RT-950 Pro only): past AUTH above, not while keyed or writing, battery >= 50%.
+            msg::OTA if !stock_restore!() => Status::Refused,
+            msg::OTA if app.radio.keyed.is_some() || live.tx.keyed || self.other_writing => Status::Busy,
+            msg::OTA => match ferrite_core::ota::parse(p) {
+                Some(ferrite_core::ota::Req::Begin(meta)) if meta.valid() => {
+                    if dev.battery_mv > 0
+                        && !dev.battery_settling
+                        && (dev.battery_low || dev.battery_cutoff || dev.battery_pct < 50)
+                    {
+                        o.put(b"ota: battery below 50%");
+                        Status::Invalid
+                    } else {
+                        Status::Ok
+                    }
+                }
+                Some(ferrite_core::ota::Req::Begin(_)) => {
+                    o.put(b"ota: image size out of range");
+                    Status::Invalid
+                }
+                _ => Status::BadArg,
+            },
             msg::KEY => key(app, st, self.by, now, p, &mut o),
             msg::SLOT => slot(app, st, p, &mut o),
             // LINK-67: the radio state record; LINK-68: a slot tuned by command
@@ -1759,10 +1796,10 @@ fn preset_save(p: &RangePreset, s: &mut dyn PSink) {
     p.resume.save(s); // SCAN-24; a record without it reads as Global
 }
 
-/// A name from a fixed field: up to the first 0, printable ASCII only.
+/// A name from a fixed field: up to the first 0, printable ASCII or UTF-8 CJK only.
 fn name_of<const N: usize>(b: &[u8]) -> Option<Buf<N>> {
     let n = b.iter().position(|&c| c == 0).unwrap_or(b.len()).min(N);
-    if !b[..n].iter().all(|c| (0x20..0x7F).contains(c)) {
+    if !ferrite_core::name::valid_utf8_name(&b[..n]) {
         return None;
     }
     Some(Buf::from(&b[..n]))
@@ -1774,7 +1811,7 @@ fn name_of<const N: usize>(b: &[u8]) -> Option<Buf<N>> {
 /// commands, events or audio.
 fn transfer(ty: u8, p: &[u8]) -> bool {
     match ty {
-        msg::READ | msg::WRITE | msg::DELETE | msg::BEGIN | msg::USED | msg::READ_MANY | msg::WRITE_MANY | msg::LOG_READ | msg::HEARD | msg::MSGS | msg::STOCK_RESTORE | msg::DATA_READ | msg::DATA_WRITE | msg::SSB_WRITE => true,
+        msg::READ | msg::WRITE | msg::DELETE | msg::BEGIN | msg::USED | msg::READ_MANY | msg::WRITE_MANY | msg::LOG_READ | msg::HEARD | msg::MSGS | msg::STOCK_RESTORE | msg::DATA_READ | msg::DATA_WRITE | msg::SSB_WRITE | msg::OTA => true,
         msg::STREAM => p.first().is_some_and(|&t| t != msg::UI),
         _ => false,
     }

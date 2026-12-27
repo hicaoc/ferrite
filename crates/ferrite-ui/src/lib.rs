@@ -33,6 +33,7 @@ pub mod assets;
 pub mod boot;
 pub mod bootanim;
 pub mod canvas;
+pub mod cjk;
 #[cfg(feature = "clipcheck")]
 pub mod clipcheck;
 #[cfg(feature = "contrast")]
