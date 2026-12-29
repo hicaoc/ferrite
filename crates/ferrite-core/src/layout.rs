@@ -79,9 +79,12 @@ pub const SSTV: Range<u32> = 0x15_D000..0x21_0000;
 pub const LANGUAGES: Range<u32> = 0x21_0000..0x24_0000;
 /// The boot animation and custom screens (planned).
 pub const SCREENS: Range<u32> = 0x24_0000..0x28_0000;
+/// The owner's boot picture (BOOT-20; `bootpic`): 38 sectors of [`SCREENS`], past the logo's part and the old
+/// templates' slot. Console writes it; no update file carries it.
+pub const BOOT_PICTURE: Range<u32> = 0x25_0000..0x27_6000;
 /// Fonts kept off the MCU's flash: the channel-name fonts' pixels in the first 32 KB (ferrite#463, `names.bin`),
-/// the APRS symbols' icons in the next 32 KB (`aprs-symbols.bin`), and the CJK bitmap font in the remaining 192 KB
-/// (`cjk.bin`).
+/// the APRS symbols' icons in the next 32 KB (`aprs-symbols.bin`), and the multilingual bitmap font in the remaining
+/// 192 KB (`cjk.bin`).
 pub const FONTS: Range<u32> = 0x28_0000..0x2C_0000;
 /// The event log (INBOX-6): a ring of 992 records of 128 B, 31 a sector.
 pub const EVENT_LOG: Range<u32> = 0x2C_0000..0x2E_0000;
@@ -153,6 +156,11 @@ pub const REGIONS: [(&str, Range<u32>); 31] = [
 pub fn in_pictures(addr: u32, len: u32) -> bool {
     let end = addr as u64 + len as u64;
     addr >= SSTV.start && end <= SSTV.end as u64
+}
+
+/// BOOT-20.4: `len` bytes at `addr` lie wholly inside the boot picture: as [`in_pictures`], not an update's write.
+pub fn in_boot_picture(addr: u32, len: u32) -> bool {
+    addr >= BOOT_PICTURE.start && addr as u64 + len as u64 <= BOOT_PICTURE.end as u64
 }
 
 /// Whether `len` bytes at `addr` lie wholly inside one of the writable ranges (the link's raw writes, LINK-60).

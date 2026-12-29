@@ -17,7 +17,7 @@
 //! a host build (tests, the simulators by default) uses the parts built into it, so goldens keep the full text.
 
 use core::ops::Range;
-use core::sync::atomic::{AtomicU32, AtomicU8, AtomicUsize, Ordering::Relaxed};
+use core::sync::atomic::{AtomicU16, AtomicU32, AtomicUsize, Ordering::Relaxed};
 
 /// The header's size.
 pub const HEADER: usize = 32;
@@ -50,16 +50,22 @@ pub const NAMES: Kind = Kind { magic: *b"FNMF", file: "names.bin", slot: crate::
 /// region (0x288000): a header ("APSY", 16 B) and 188 icons of 16x16 4-bit grey, the primary table then the alternate.
 pub const SYMBOLS: Kind = Kind { magic: *b"FSYM", file: "aprs-symbols.bin", slot: crate::layout::FONTS.start + 0x8000..crate::layout::FONTS.start + 0x10000 };
 /// Universal multilingual 18x18 2-bit AA proportional bitmap font (~7,443 glyphs: Latin-1/Ext-A/Viet, Greek,
-/// Cyrillic, Japanese Kana, full GB2312 + GBK/Traditional CJK):
+/// Cyrillic, Japanese Kana, full GB2312 + GBK/Traditional CJK), placed strictly outside `BOOT_PICTURE`:
 /// - `CJK` (`cjk.bin`, 192 KB in `FONTS`): header + sorted code table + packed advance table + glyphs 0..split0.
 /// - `CJK_LG0` (`cjk-lg0.bin`, 192 KB in `LANGUAGES`): glyphs split0..split1.
-/// - `CJK_LG1` (`cjk-lg1.bin`, 224 KB in `SCREENS` after `LOGO`): glyphs split1..count.
+/// - `CJK_LG1` (`cjk-lg1.bin`, 96 KB in `FREE`): next 1,213 glyphs.
+/// - `CJK_LG2` (`cjk-lg2.bin`, 64 KB in `MAILBOX`): next 808 glyphs.
+/// - `CJK_LG3` (`cjk-lg3.bin`, 40 KB in `SCREENS` after `BOOT_PICTURE`): next 505 glyphs.
+/// - `CJK_LG4` (`cjk-lg4.bin`, 32 KB in `SCREENS` between `LOGO` and `BOOT_PICTURE`): remaining glyphs.
 pub const CJK: Kind = Kind { magic: *b"FCJK", file: "cjk.bin", slot: crate::layout::FONTS.start + 0x1_0000..crate::layout::FONTS.end };
 pub const CJK_LG0: Kind = Kind { magic: *b"FCJ0", file: "cjk-lg0.bin", slot: crate::layout::LANGUAGES };
-pub const CJK_LG1: Kind = Kind { magic: *b"FCJ1", file: "cjk-lg1.bin", slot: crate::layout::SCREENS.start + 0x8000..crate::layout::SCREENS.end };
+pub const CJK_LG1: Kind = Kind { magic: *b"FCJ1", file: "cjk-lg1.bin", slot: crate::layout::FREE };
+pub const CJK_LG2: Kind = Kind { magic: *b"FCJ2", file: "cjk-lg2.bin", slot: crate::layout::MAILBOX };
+pub const CJK_LG3: Kind = Kind { magic: *b"FCJ3", file: "cjk-lg3.bin", slot: crate::layout::BOOT_PICTURE.end..crate::layout::SCREENS.end };
+pub const CJK_LG4: Kind = Kind { magic: *b"FCJ4", file: "cjk-lg4.bin", slot: crate::layout::SCREENS.start + 0x8000..crate::layout::BOOT_PICTURE.start };
 
 /// Every kind, in the order [`mount`]'s bits and the `.ffw`'s parts list them.
-pub const KINDS: [Kind; 8] = [TEXT, LOGO, DICT, NAMES, SYMBOLS, CJK, CJK_LG0, CJK_LG1];
+pub const KINDS: [Kind; 11] = [TEXT, LOGO, DICT, NAMES, SYMBOLS, CJK, CJK_LG0, CJK_LG1, CJK_LG2, CJK_LG3, CJK_LG4];
 
 /// A part's header for `body`, as the packer writes it (`build`: the firmware's build ID, at most 16 bytes).
 pub fn header(kind: &Kind, build: &str, body: &[u8]) -> [u8; HEADER] {
@@ -104,7 +110,7 @@ pub type ReadFn = fn(u32, &mut [u8]) -> bool;
 /// The reader, as a `ReadFn`'s address (0: none set).
 static READER: AtomicUsize = AtomicUsize::new(0);
 /// Which kinds [`mount`] found good (bit i: `KINDS[i]`), and their body lengths.
-static OK: AtomicU8 = AtomicU8::new(0);
+static OK: AtomicU16 = AtomicU16::new(0);
 static LEN: [AtomicU32; KINDS.len()] = [const { AtomicU32::new(0) }; KINDS.len()];
 
 /// Sets the reader (the firmware: its store's raw read; the simulator: its part files). Call [`mount`] after.
@@ -150,12 +156,12 @@ pub fn check(kind: &Kind, build: &str, read: &mut dyn FnMut(u32, &mut [u8]) -> b
 
 /// Checks every part through the reader (at power-on, once the store is made; about 20 ms for 30 KB): which are
 /// good, as bits of [`KINDS`]. A part not good is never read.
-pub fn mount() -> u8 {
-    let mut ok = 0;
+pub fn mount() -> u16 {
+    let mut ok = 0u16;
     for (i, k) in KINDS.iter().enumerate() {
         let len = check(k, crate::BUILD, &mut read).unwrap_or(0);
         LEN[i].store(len, Relaxed);
-        ok |= ((len != 0) as u8) << i;
+        ok |= ((len != 0) as u16) << i;
     }
     OK.store(ok, Relaxed);
     ok
@@ -239,12 +245,20 @@ mod tests {
         assert_eq!(crc32(crc32(0, b"1234"), b"56789"), crate::reader::crc32(0, b"123456789"));
     }
 
-    /// The slots: each inside the region it belongs to, on sector boundaries, writable, apart.
+    /// The slots: each inside the region it belongs to, on sector boundaries, writable, apart, and off BOOT_PICTURE.
     #[test]
     fn slots_are_writable_and_apart() {
-        for k in &KINDS {
+        for (i, k) in KINDS.iter().enumerate() {
             assert!(crate::layout::writable(k.slot.start, k.slot.len() as u32), "{}", k.file);
             assert!(k.slot.start % 4096 == 0 && k.slot.end % 4096 == 0);
+            assert!(
+                k.slot.end <= crate::layout::BOOT_PICTURE.start || k.slot.start >= crate::layout::BOOT_PICTURE.end,
+                "{} overlaps BOOT_PICTURE",
+                k.file
+            );
+            for o in &KINDS[i + 1..] {
+                assert!(k.slot.end <= o.slot.start || o.slot.end <= k.slot.start, "{} overlaps {}", k.file, o.file);
+            }
         }
         assert!(TEXT.slot == crate::layout::TEXT_PACK);
         const { assert!(LOGO.slot.end <= crate::layout::SCREENS.end) };

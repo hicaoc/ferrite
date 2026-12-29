@@ -46,15 +46,24 @@ REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
 DEFAULT_OUT = os.path.join(HERE, "cjk-font.bin")
 DEFAULT_LG0 = os.path.join(HERE, "cjk-lg0.bin")
 DEFAULT_LG1 = os.path.join(HERE, "cjk-lg1.bin")
+DEFAULT_LG2 = os.path.join(HERE, "cjk-lg2.bin")
+DEFAULT_LG3 = os.path.join(HERE, "cjk-lg3.bin")
+DEFAULT_LG4 = os.path.join(HERE, "cjk-lg4.bin")
 
 SLOT0_MAX_BODY = 192 * 1024 - 32  # 192 KB FONTS slot minus 32-byte part header
 SLOT1_MAX_BODY = 192 * 1024 - 32  # 192 KB LANGUAGES slot
-SLOT2_MAX_BODY = 224 * 1024 - 32  # 224 KB SCREENS slot (0x248000..0x280000)
+SLOT2_MAX_BODY = 96 * 1024 - 32   # 96 KB FREE slot (0x0C8000..0x0E0000)
+SLOT3_MAX_BODY = 64 * 1024 - 32   # 64 KB MAILBOX slot (0x0A0000..0x0B0000)
+SLOT4_MAX_BODY = 40 * 1024 - 32   # 40 KB SCREENS tail after BOOT_PICTURE (0x276000..0x280000)
+SLOT5_MAX_BODY = 32 * 1024 - 32   # 32 KB SCREENS gap between LOGO and BOOT_PICTURE (0x248000..0x250000)
 
 PX = 18
 GLYPH_BYTES = (PX * PX * 2 + 7) // 8  # 81 bytes
 PER_LG0_SLOT = SLOT1_MAX_BODY // GLYPH_BYTES  # 2426 glyphs
-PER_LG1_SLOT = SLOT2_MAX_BODY // GLYPH_BYTES  # 2831 glyphs
+PER_LG1_SLOT = SLOT2_MAX_BODY // GLYPH_BYTES  # 1213 glyphs
+PER_LG2_SLOT = SLOT3_MAX_BODY // GLYPH_BYTES  # 808 glyphs
+PER_LG3_SLOT = SLOT4_MAX_BODY // GLYPH_BYTES  # 505 glyphs
+PER_LG4_SLOT = SLOT5_MAX_BODY // GLYPH_BYTES  # 404 glyphs
 
 # Common CJK punctuation/symbols
 CJK_PUNCT = "\u2014\u3001\u3002\u300a\u300b\u3010\u3011\uff01\uff08\uff09\uff0c\uff1a\uff1b\uff1f"
@@ -254,11 +263,14 @@ def main():
     adv_bytes_len = (count + 1) // 2
     off0 = 16 + count * 2 + adv_bytes_len
     cap0 = (SLOT0_MAX_BODY - off0) // GLYPH_BYTES
-    max_total = cap0 + PER_LG0_SLOT + PER_LG1_SLOT
-    assert count <= max_total, f"{count} glyphs exceed {max_total} capacity across 3 parts"
+    max_total = cap0 + PER_LG0_SLOT + PER_LG1_SLOT + PER_LG2_SLOT + PER_LG3_SLOT + PER_LG4_SLOT
+    assert count <= max_total, f"{count} glyphs exceed {max_total} capacity across 6 parts"
 
     split0 = min(count, cap0)
     split1 = min(count, split0 + PER_LG0_SLOT)
+    split2 = min(count, split1 + PER_LG1_SLOT)
+    split3 = min(count, split2 + PER_LG2_SLOT)
+    split4 = min(count, split3 + PER_LG3_SLOT)
 
     header = struct.pack("<4sBBBBHHHH", b"CJKF", 4, PX, 2, 0, count, split0, split1, 0)
     codes = b"".join(struct.pack("<H", cp) for cp, _, _ in entries)
@@ -273,13 +285,21 @@ def main():
     glyphs = [blob for _, _, blob in entries]
     sm_data = header + codes + bytes(adv_table) + b"".join(glyphs[:split0])
     lg0_data = b"".join(glyphs[split0:split1])
-    lg1_data = b"".join(glyphs[split1:])
+    lg1_data = b"".join(glyphs[split1:split2])
+    lg2_data = b"".join(glyphs[split2:split3])
+    lg3_data = b"".join(glyphs[split3:split4])
+    lg4_data = b"".join(glyphs[split4:])
 
-    assert len(sm_data) <= SLOT0_MAX_BODY
-    assert len(lg0_data) <= SLOT1_MAX_BODY
-    assert len(lg1_data) <= SLOT2_MAX_BODY
-
-    for path, blob in [(DEFAULT_OUT, sm_data), (DEFAULT_LG0, lg0_data), (DEFAULT_LG1, lg1_data)]:
+    parts_out = [
+        (DEFAULT_OUT, sm_data, SLOT0_MAX_BODY, f"0..{split0}"),
+        (DEFAULT_LG0, lg0_data, SLOT1_MAX_BODY, f"{split0}..{split1}"),
+        (DEFAULT_LG1, lg1_data, SLOT2_MAX_BODY, f"{split1}..{split2}"),
+        (DEFAULT_LG2, lg2_data, SLOT3_MAX_BODY, f"{split2}..{split3}"),
+        (DEFAULT_LG3, lg3_data, SLOT4_MAX_BODY, f"{split3}..{split4}"),
+        (DEFAULT_LG4, lg4_data, SLOT5_MAX_BODY, f"{split4}..{count}"),
+    ]
+    for path, blob, limit, _ in parts_out:
+        assert len(blob) <= limit, f"{path}: {len(blob)} > {limit}"
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         with open(path, "wb") as fp:
             fp.write(blob)
@@ -290,9 +310,8 @@ def main():
     n_cjk = count - n_eu - n_gc - n_kana
     print(f"generated {count} universal multilingual {PX}x{PX} 2-bit AA glyphs (CJKF v4):")
     print(f"  scripts: Latin-Ext={n_eu}, Greek+Cyrillic={n_gc}, Japanese Kana={n_kana}, CJK+Punct={n_cjk}")
-    print(f"  cjk-font.bin (0..{split0}):      {len(sm_data):,} B / {SLOT0_MAX_BODY:,} B")
-    print(f"  cjk-lg0.bin  ({split0}..{split1}):   {len(lg0_data):,} B / {SLOT1_MAX_BODY:,} B")
-    print(f"  cjk-lg1.bin  ({split1}..{count}):   {len(lg1_data):,} B / {SLOT2_MAX_BODY:,} B")
+    for path, blob, limit, rng in parts_out:
+        print(f"  {os.path.basename(path):12s} ({rng:10s}): {len(blob):,} B / {limit:,} B")
 
 
 if __name__ == "__main__":

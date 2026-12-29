@@ -262,12 +262,14 @@ impl App {
             self.lit &= !WARNED;
         }
         // DISP-15.7: the APRS slot (and a slot deferring to it) never wakes the screen: packets come every few
-        // seconds and would keep it lit; a message to us wakes it through its own popup.
+        // seconds and would keep it lit; a message to us wakes it through its own popup. DISP-15.10: nor a slot the
+        // Radio task hushed, a carrier without its receive tone past the first few (ferrite_core::wakehush).
         let voice = live.slots.iter().enumerate().any(|(i, s)| {
-            s.squelch_open && !self.aprs_slot(i as u8) && !(i < crate::aprs::APRS_SLOT as usize && self.defers_to_c(i as u8))
+            s.squelch_open && live.hushed & 1 << i == 0 && !self.aprs_slot(i as u8) && !(i < crate::aprs::APRS_SLOT as usize && self.defers_to_c(i as u8))
         });
-        // SAT-24: the satellite screen around a pass holds it lit (and wakes it as the window opens)
-        if voice && self.set.wake_on >= 1 || tx && (self.set.wake_on >= 2 || self.set.tx_light && !self.dark()) || self.sat_awake() {
+        // SAT-24: the satellite screen around a pass holds it lit (and wakes it as the window opens); so does the boot
+        // picture (BOOT-20.3: a backlight time under Picture time would darken it)
+        if voice && self.set.wake_on >= 1 || tx && (self.set.wake_on >= 2 || self.set.tx_light && !self.dark()) || self.sat_awake() || self.picture_up() {
             self.seen = now;
         }
         if tx && !self.set.tx_light {
@@ -296,7 +298,8 @@ impl App {
             self.lock_keys(false); // always Keypad, with no toast
         }
         let off = AUTO_OFF_TIMES[self.set.auto_off as usize % AUTO_OFF_TIMES.len()] as u32 * 60_000;
-        let idle = now.wrapping_sub(if after(self.awake, self.seen) { self.awake } else { self.seen });
+        // (the shorter of the two: which came later can't be told once one is 24.8 days old, and a radio in use went off)
+        let idle = now.wrapping_sub(self.awake).min(now.wrapping_sub(self.seen));
         if off != 0 {
             if idle >= off {
                 self.lit |= WANT_OFF;

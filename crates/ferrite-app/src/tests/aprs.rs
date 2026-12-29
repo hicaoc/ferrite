@@ -549,7 +549,7 @@ fn engine_timeline() {
 
     // A timed beacon waits while the relay is the other way, then goes.
     let s = Sample::new();
-    s.request(Op::AprsCfg(AprsCfg { beacon: 2, ..AprsCfg::DEFAULT })); // every 1 min
+    s.set_aprs_cfg(&AprsCfg { beacon: 2, ..AprsCfg::DEFAULT }); // every 1 min
     assert_eq!(s.aprs_tick(0, true, false).tx, None);
     assert!(s.beacon().waiting);
     let mut sent = None;
@@ -1431,7 +1431,7 @@ fn message_card_is_stored_and_an_older_record_loads_on() {
     back.load(&mut SliceSource(&v.0));
     assert!(!back.msg_card, "kept");
     let mut old = Settings::DEFAULT;
-    old.load(&mut SliceSource(&v.0[..v.0.len() - crate::persist::BYTES_0917]));
+    old.load(&mut SliceSource(&v.0[..v.0.len() - crate::persist::BYTES_0917 - crate::persist::BYTES_0920]));
     assert!(old.msg_card, "an older record: on");
 }
 

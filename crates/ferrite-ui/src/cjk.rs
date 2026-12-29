@@ -28,6 +28,16 @@ static BODY_0: &[u8] = include_bytes!("../../../tools/cjk-font/cjk-font.bin");
 static BODY_1: &[u8] = include_bytes!("../../../tools/cjk-font/cjk-lg0.bin");
 #[cfg(not(target_os = "none"))]
 static BODY_2: &[u8] = include_bytes!("../../../tools/cjk-font/cjk-lg1.bin");
+#[cfg(not(target_os = "none"))]
+static BODY_3: &[u8] = include_bytes!("../../../tools/cjk-font/cjk-lg2.bin");
+#[cfg(not(target_os = "none"))]
+static BODY_4: &[u8] = include_bytes!("../../../tools/cjk-font/cjk-lg3.bin");
+#[cfg(not(target_os = "none"))]
+static BODY_5: &[u8] = include_bytes!("../../../tools/cjk-font/cjk-lg4.bin");
+
+const LG1_CAP: u16 = ((part::CJK_LG1.slot.end - part::CJK_LG1.slot.start) as usize - part::HEADER) as u16 / GLYPH_BYTES as u16;
+const LG2_CAP: u16 = ((part::CJK_LG2.slot.end - part::CJK_LG2.slot.start) as usize - part::HEADER) as u16 / GLYPH_BYTES as u16;
+const LG3_CAP: u16 = ((part::CJK_LG3.slot.end - part::CJK_LG3.slot.start) as usize - part::HEADER) as u16 / GLYPH_BYTES as u16;
 
 fn part_ok(kind: &part::Kind) -> bool {
     (cfg!(not(target_os = "none")) && !part::has_reader()) || part::ok(kind)
@@ -69,6 +79,36 @@ fn read2(off: u32, buf: &mut [u8]) -> bool {
         &part::CJK_LG1,
         #[cfg(not(target_os = "none"))]
         BODY_2,
+        off,
+        buf,
+    )
+}
+
+fn read3(off: u32, buf: &mut [u8]) -> bool {
+    read_part(
+        &part::CJK_LG2,
+        #[cfg(not(target_os = "none"))]
+        BODY_3,
+        off,
+        buf,
+    )
+}
+
+fn read4(off: u32, buf: &mut [u8]) -> bool {
+    read_part(
+        &part::CJK_LG3,
+        #[cfg(not(target_os = "none"))]
+        BODY_4,
+        off,
+        buf,
+    )
+}
+
+fn read5(off: u32, buf: &mut [u8]) -> bool {
+    read_part(
+        &part::CJK_LG4,
+        #[cfg(not(target_os = "none"))]
+        BODY_5,
         off,
         buf,
     )
@@ -212,12 +252,21 @@ pub fn lookup_adv18(c: u32) -> Option<u8> {
     }
     let (count, split0, split1) = header()?;
     let idx = find_in(c as u16, count)?;
+    let split2 = split1.saturating_add(LG1_CAP);
+    let split3 = split2.saturating_add(LG2_CAP);
+    let split4 = split3.saturating_add(LG3_CAP);
     let ok = if idx < split0 {
         true
     } else if idx < split1 {
         part_ok(&part::CJK_LG0)
-    } else {
+    } else if idx < split2 {
         part_ok(&part::CJK_LG1)
+    } else if idx < split3 {
+        part_ok(&part::CJK_LG2)
+    } else if idx < split4 {
+        part_ok(&part::CJK_LG3)
+    } else {
+        part_ok(&part::CJK_LG4)
     };
     ok.then(|| read_adv18(count, idx))
 }
@@ -229,14 +278,23 @@ pub fn has(c: u32) -> bool {
 }
 
 fn read_glyph(count: u16, split0: u16, split1: u16, idx: u16, out: &mut [u8; GLYPH_BYTES]) -> bool {
+    let split2 = split1.saturating_add(LG1_CAP);
+    let split3 = split2.saturating_add(LG2_CAP);
+    let split4 = split3.saturating_add(LG3_CAP);
     if idx < split0 {
         let adv_len = (count as u32).div_ceil(2);
         let off0 = HEADER as u32 + count as u32 * 2 + adv_len;
         read0(off0 + idx as u32 * GLYPH_BYTES as u32, out)
     } else if idx < split1 {
         read1((idx - split0) as u32 * GLYPH_BYTES as u32, out)
-    } else {
+    } else if idx < split2 {
         read2((idx - split1) as u32 * GLYPH_BYTES as u32, out)
+    } else if idx < split3 {
+        read3((idx - split2) as u32 * GLYPH_BYTES as u32, out)
+    } else if idx < split4 {
+        read4((idx - split3) as u32 * GLYPH_BYTES as u32, out)
+    } else {
+        read5((idx - split4) as u32 * GLYPH_BYTES as u32, out)
     }
 }
 

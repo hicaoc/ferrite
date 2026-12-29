@@ -25,7 +25,7 @@ fn refusals_name_what_was_wrong() {
     for (line, want) in [
         ("\"quoted\"", "a command first; help lists them"),
         ("ch 1 rx 99999", "rx: MHz from 0.15 to 1300, e.g. 146.52"),
-        ("ch 1 name \"caf\u{e9}\"", "name: letters, digits and punctuation only"),
+        ("ch 1 name \"bad\u{1f4fb}\"", "name: letters, digits and punctuation only"),
         ("ch 1 name \"seventeen chars xx\"", "name: 16 characters at most"),
         ("ch 1 skip maybe", "skip: on or off"),
         ("ch 1 skip \"on\"", "skip: on or off"),
@@ -181,6 +181,7 @@ fn choices_are_what_the_knob_reaches() {
     use crate::screens::groups;
     for state in 0..3 {
         let mut r = Rig::main();
+        r.app.has_picture = true; // BOOT-20.2: the knob goes past Picture without one
         match state {
             1 => r.app.set_aprs_select(1),
             2 => {
@@ -230,6 +231,7 @@ fn choices_are_what_the_knob_reaches() {
             while r.app.pop_write().is_some() {}
             // as it was, for the next
             r = Rig::main();
+            r.app.has_picture = true;
             match state {
                 1 => r.app.set_aprs_select(1),
                 2 => {
