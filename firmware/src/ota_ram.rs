@@ -38,9 +38,12 @@ const CTRL_SECERS: u32 = 1 << 1;
 const CTRL_ERSTR: u32 = 1 << 6;
 const CTRL_OPLK: u32 = 1 << 7;
 
-// WDT, SPI2, GPIOB (FLASH_CS = PB12), GPIOC (LED_GREEN = PC14), SCB_AIRCR
+// WDT, CRM, SPI2, GPIOB (FLASH_CS = PB12), GPIOC (LED_GREEN = PC14), SCB_AIRCR
 const WDT_CMD: u32 = 0x4000_3000;
 const WDT_RELOAD: u32 = 0xAAAA;
+const CRM_CTRL: u32 = 0x4002_1000;
+const CRM_CTRL_HICKEN: u32 = 1 << 0;
+const CRM_CTRL_HICKSTBL: u32 = 1 << 1;
 const SPI2_STS: u32 = 0x4000_3808;
 const SPI2_DT: u32 = 0x4000_380C;
 const SPI_RDBF: u32 = 1 << 0;
@@ -62,8 +65,9 @@ const WIN_SIZE: usize = 32_768;
 const WIN_MASK: usize = WIN_SIZE - 1;
 const PAGE_PTR: *mut u8 = 0x2000_8000 as *mut u8; // 2 KB current MCU flash page (0x2000_8000..0x2000_87FF)
 const SPI_BUF_PTR: *mut u8 = 0x2000_8800 as *mut u8; // 256 B SPI prefetch buffer (0x2000_8800..0x2000_88FF)
-const WORK_PTR: *mut RamWork = 0x2000_8A00 as *mut RamWork; // Huffman tables (~1.5 KB)
-const RAM_TOP_SP: u32 = 0x2001_7000; // 55.5 KB stack below `.ota_ram` at 0x2001_7000..0x2001_7FFF
+const WANT_SHA_PTR: *mut u32 = 0x2000_8900 as *mut u32; // 32 B expected raw SHA-256 (8 x u32 big-endian words)
+const WORK_PTR: *mut RamWork = 0x2000_8A00 as *mut RamWork; // Huffman + SHA-256 tables (~2 KB)
+const RAM_TOP_SP: u32 = 0x2001_7000; // ~55 KB stack below `.ota_ram` at 0x2001_7000..0x2001_7FFF
 
 const MAX_BITS: usize = 15;
 
@@ -82,6 +86,23 @@ static DIST_BASE: [u16; 30] = [
 static DIST_EXTRA: [u8; 30] = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
 #[link_section = ".ota_ram.rodata"]
 static CLEN_ORDER: [u8; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+#[link_section = ".ota_ram.rodata"]
+static MODEL_TAG_RAM: [u8; 12] = *b"RT-950      ";
+#[link_section = ".ota_ram.rodata"]
+static SHA_IV: [u32; 8] = [
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+];
+#[link_section = ".ota_ram.rodata"]
+static SHA_K: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
 
 #[repr(C)]
 struct RamWork {
@@ -94,6 +115,11 @@ struct RamWork {
     lens: [u8; 320],
     clens: [u8; 19],
     offs: [u16; 16],
+    // SHA-256 workspace (used during Pass 1 dry-run verification)
+    sha_h: [u32; 8],
+    sha_w: [u32; 64],
+    sha_buf: [u8; 64],
+    sha_n: usize,
     // Stream state
     spi_addr: u32,
     spi_rem: u32,
@@ -101,12 +127,14 @@ struct RamWork {
     spi_len: usize,
     bitbuf: u32,
     bitcnt: u8,
+    dry_run: bool,
+    page0_ok: bool,
+    led: bool,
     wpos: usize,
     written: u32,
     page_pos: usize,
     mcu_addr: u32,
     mcu_end: u32,
-    led: bool,
 }
 
 #[inline(always)]
@@ -336,6 +364,108 @@ unsafe fn flash_program_page(addr: u32) -> bool {
 
 #[inline(never)]
 #[link_section = ".ota_ram.text"]
+unsafe fn sha_block(st: *mut RamWork) {
+    unsafe {
+        let s = &mut *st;
+        let b = s.sha_buf.as_ptr();
+        let w = s.sha_w.as_mut_ptr();
+        let mut i = 0usize;
+        while i < 16 {
+            let v = ((read_volatile(b.add(4 * i)) as u32) << 24)
+                | ((read_volatile(b.add(4 * i + 1)) as u32) << 16)
+                | ((read_volatile(b.add(4 * i + 2)) as u32) << 8)
+                | (read_volatile(b.add(4 * i + 3)) as u32);
+            write_volatile(w.add(i), v);
+            i += 1;
+        }
+        while i < 64 {
+            let w15 = read_volatile(w.add(i - 15));
+            let w2 = read_volatile(w.add(i - 2));
+            let s0 = w15.rotate_right(7) ^ w15.rotate_right(18) ^ (w15 >> 3);
+            let s1 = w2.rotate_right(17) ^ w2.rotate_right(19) ^ (w2 >> 10);
+            let v = read_volatile(w.add(i - 16))
+                .wrapping_add(s0)
+                .wrapping_add(read_volatile(w.add(i - 7)))
+                .wrapping_add(s1);
+            write_volatile(w.add(i), v);
+            i += 1;
+        }
+        let hp = s.sha_h.as_mut_ptr();
+        let mut a = read_volatile(hp.add(0));
+        let mut bb = read_volatile(hp.add(1));
+        let mut c = read_volatile(hp.add(2));
+        let mut d = read_volatile(hp.add(3));
+        let mut e = read_volatile(hp.add(4));
+        let mut f = read_volatile(hp.add(5));
+        let mut g = read_volatile(hp.add(6));
+        let mut h = read_volatile(hp.add(7));
+        i = 0;
+        while i < 64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ (!e & g);
+            let t1 = h
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(read_volatile(SHA_K.as_ptr().add(i)))
+                .wrapping_add(read_volatile(w.add(i)));
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & bb) ^ (a & c) ^ (bb & c);
+            let t2 = s0.wrapping_add(maj);
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = bb;
+            bb = a;
+            a = t1.wrapping_add(t2);
+            i += 1;
+        }
+        write_volatile(hp.add(0), read_volatile(hp.add(0)).wrapping_add(a));
+        write_volatile(hp.add(1), read_volatile(hp.add(1)).wrapping_add(bb));
+        write_volatile(hp.add(2), read_volatile(hp.add(2)).wrapping_add(c));
+        write_volatile(hp.add(3), read_volatile(hp.add(3)).wrapping_add(d));
+        write_volatile(hp.add(4), read_volatile(hp.add(4)).wrapping_add(e));
+        write_volatile(hp.add(5), read_volatile(hp.add(5)).wrapping_add(f));
+        write_volatile(hp.add(6), read_volatile(hp.add(6)).wrapping_add(g));
+        write_volatile(hp.add(7), read_volatile(hp.add(7)).wrapping_add(h));
+    }
+}
+
+#[inline(never)]
+#[link_section = ".ota_ram.text"]
+unsafe fn check_page0(raw_len: u32) -> bool {
+    unsafe {
+        let sp = (read_volatile(PAGE_PTR.add(0)) as u32)
+            | ((read_volatile(PAGE_PTR.add(1)) as u32) << 8)
+            | ((read_volatile(PAGE_PTR.add(2)) as u32) << 16)
+            | ((read_volatile(PAGE_PTR.add(3)) as u32) << 24);
+        let rv = (read_volatile(PAGE_PTR.add(4)) as u32)
+            | ((read_volatile(PAGE_PTR.add(5)) as u32) << 8)
+            | ((read_volatile(PAGE_PTR.add(6)) as u32) << 16)
+            | ((read_volatile(PAGE_PTR.add(7)) as u32) << 24);
+        #[allow(clippy::manual_range_contains)]
+        if sp < 0x2000_0400 || sp > 0x2001_8000 || (sp & 3) != 0 {
+            return false;
+        }
+        #[allow(clippy::manual_range_contains)]
+        if (rv & 1) == 0 || rv < MCU_APP_BASE || rv >= MCU_APP_BASE + raw_len {
+            return false;
+        }
+        let mut i = 0usize;
+        while i < 12 {
+            let want = read_volatile(MODEL_TAG_RAM.as_ptr().add(i));
+            if read_volatile(PAGE_PTR.add(0x3E0 + i)) != want || read_volatile(PAGE_PTR.add(0x7E0 + i)) != want {
+                return false;
+            }
+            i += 1;
+        }
+        true
+    }
+}
+
+#[inline(never)]
+#[link_section = ".ota_ram.text"]
 unsafe fn emit_byte(st: *mut RamWork, b: u8) -> bool {
     unsafe {
         let s = &mut *st;
@@ -344,21 +474,40 @@ unsafe fn emit_byte(st: *mut RamWork, b: u8) -> bool {
         s.written = s.written.wrapping_add(1);
         write_volatile(PAGE_PTR.add(s.page_pos), b);
         s.page_pos += 1;
+        if s.dry_run {
+            let n = s.sha_n;
+            write_volatile(s.sha_buf.as_mut_ptr().add(n), b);
+            s.sha_n = n + 1;
+            if s.sha_n == 64 {
+                sha_block(st);
+                s.sha_n = 0;
+            }
+        }
         if s.page_pos == MCU_PAGE as usize {
             let addr = s.mcu_addr;
             if addr >= s.mcu_end {
                 return false;
             }
-            if !flash_program_page(addr) {
-                return false;
+            if s.dry_run {
+                wdt_feed();
+                if addr == MCU_APP_BASE {
+                    s.page0_ok = check_page0(s.mcu_end - MCU_APP_BASE);
+                    if !s.page0_ok {
+                        return false;
+                    }
+                }
+            } else {
+                if !flash_program_page(addr) {
+                    return false;
+                }
+                // Blink green LED every 2 pages (~4 KB) as live flashing progress.
+                if ((addr >> 11) & 1) == 0 {
+                    s.led = !s.led;
+                    wr(if s.led { GPIOC_SCR } else { GPIOC_CLR }, LED_GREEN_BIT);
+                }
             }
             s.mcu_addr = addr + MCU_PAGE;
             s.page_pos = 0;
-            // Blink green LED every 2 pages (~4 KB) as live flashing progress.
-            if ((addr >> 11) & 1) == 0 {
-                s.led = !s.led;
-                wr(if s.led { GPIOC_SCR } else { GPIOC_CLR }, LED_GREEN_BIT);
-            }
         }
         true
     }
@@ -366,29 +515,30 @@ unsafe fn emit_byte(st: *mut RamWork, b: u8) -> bool {
 
 #[inline(never)]
 #[link_section = ".ota_ram.text"]
-unsafe extern "C" fn ram_entry(comp_len: u32, raw_len: u32) -> ! {
+unsafe fn inflate_stream(st: *mut RamWork, comp_len: u32, raw_len: u32, dry_run: bool) -> bool {
     unsafe {
-        let st = WORK_PTR;
-        // Initialise stream state fields via volatile writes (no memset call into flash).
         (*st).spi_addr = STAGE_DATA_ADDR;
         (*st).spi_rem = comp_len;
         (*st).spi_pos = 0;
         (*st).spi_len = 0;
         (*st).bitbuf = 0;
         (*st).bitcnt = 0;
+        (*st).dry_run = dry_run;
+        (*st).page0_ok = false;
+        (*st).led = true;
         (*st).wpos = 0;
         (*st).written = 0;
         (*st).page_pos = 0;
         (*st).mcu_addr = MCU_APP_BASE;
         (*st).mcu_end = MCU_APP_BASE + raw_len;
-        (*st).led = true;
-
-        // Unlock both Flash banks once.
-        wdt_feed();
-        wr(FLASH_BASE + FLASH_UNLOCK_OFF, KEY1);
-        wr(FLASH_BASE + FLASH_UNLOCK_OFF, KEY2);
-        wr(FLASH_BASE + FLASH_UNLOCK_OFF + FLASH_BANK2_OFF, KEY1);
-        wr(FLASH_BASE + FLASH_UNLOCK_OFF + FLASH_BANK2_OFF, KEY2);
+        (*st).sha_n = 0;
+        if dry_run {
+            let mut i = 0usize;
+            while i < 8 {
+                write_volatile((*st).sha_h.as_mut_ptr().add(i), read_volatile(SHA_IV.as_ptr().add(i)));
+                i += 1;
+            }
+        }
 
         let ll_c = (*st).ll_counts.as_mut_ptr();
         let ll_s = (*st).ll_syms.as_mut_ptr();
@@ -399,12 +549,11 @@ unsafe extern "C" fn ram_entry(comp_len: u32, raw_len: u32) -> ! {
         let lens = (*st).lens.as_mut_ptr();
         let clens = (*st).clens.as_mut_ptr();
 
-        // Stream-inflate from SPI flash directly into 2 KB MCU flash pages.
-        'stream: loop {
+        loop {
             let bfinal = get_bits(st, 1);
             let btype = get_bits(st, 2);
             if bfinal < 0 || btype < 0 {
-                break 'stream;
+                return false;
             }
             if btype == 0 {
                 let drop = (*st).bitcnt & 7;
@@ -422,7 +571,7 @@ unsafe extern "C" fn ram_entry(comp_len: u32, raw_len: u32) -> ! {
                         spi_next_byte(st)
                     };
                     if b < 0 {
-                        break 'stream;
+                        return false;
                     }
                     hdr[k] = b as u8;
                     k += 1;
@@ -430,7 +579,7 @@ unsafe extern "C" fn ram_entry(comp_len: u32, raw_len: u32) -> ! {
                 let len = (hdr[0] as u16) | ((hdr[1] as u16) << 8);
                 let nlen = (hdr[2] as u16) | ((hdr[3] as u16) << 8);
                 if len != !nlen {
-                    break 'stream;
+                    return false;
                 }
                 let mut i = 0u16;
                 while i < len {
@@ -443,7 +592,7 @@ unsafe extern "C" fn ram_entry(comp_len: u32, raw_len: u32) -> ! {
                         spi_next_byte(st)
                     };
                     if b < 0 || !emit_byte(st, b as u8) {
-                        break 'stream;
+                        return false;
                     }
                     i += 1;
                 }
@@ -478,13 +627,13 @@ unsafe extern "C" fn ram_entry(comp_len: u32, raw_len: u32) -> ! {
                     let hdist = get_bits(st, 5);
                     let hclen = get_bits(st, 4);
                     if hlit < 0 || hdist < 0 || hclen < 0 {
-                        break 'stream;
+                        return false;
                     }
                     let nlit = hlit as usize + 257;
                     let ndist = hdist as usize + 1;
                     let nclen = hclen as usize + 4;
                     if nlit > 286 || ndist > 30 {
-                        break 'stream;
+                        return false;
                     }
                     let mut i = 0usize;
                     while i < 19 {
@@ -495,21 +644,21 @@ unsafe extern "C" fn ram_entry(comp_len: u32, raw_len: u32) -> ! {
                     while i < nclen {
                         let v = get_bits(st, 3);
                         if v < 0 {
-                            break 'stream;
+                            return false;
                         }
                         let pos = read_volatile(CLEN_ORDER.as_ptr().add(i)) as usize;
                         write_volatile(clens.add(pos), v as u8);
                         i += 1;
                     }
                     if !build_huff(st, clens, 19, c_c, c_s, 19) {
-                        break 'stream;
+                        return false;
                     }
                     let total = nlit + ndist;
                     i = 0;
                     while i < total {
                         let sym = decode_sym(st, c_c, c_s);
                         if sym < 0 {
-                            break 'stream;
+                            return false;
                         }
                         if sym < 16 {
                             write_volatile(lens.add(i), sym as u8);
@@ -517,7 +666,7 @@ unsafe extern "C" fn ram_entry(comp_len: u32, raw_len: u32) -> ! {
                         } else if sym == 16 {
                             let ex = get_bits(st, 2);
                             if i == 0 || ex < 0 {
-                                break 'stream;
+                                return false;
                             }
                             let rep = ex as usize + 3;
                             let prev = read_volatile(lens.add(i - 1));
@@ -530,7 +679,7 @@ unsafe extern "C" fn ram_entry(comp_len: u32, raw_len: u32) -> ! {
                         } else if sym == 17 || sym == 18 {
                             let ex = get_bits(st, if sym == 17 { 3 } else { 7 });
                             if ex < 0 {
-                                break 'stream;
+                                return false;
                             }
                             let rep = ex as usize + if sym == 17 { 3 } else { 11 };
                             let mut r = 0usize;
@@ -540,21 +689,21 @@ unsafe extern "C" fn ram_entry(comp_len: u32, raw_len: u32) -> ! {
                                 r += 1;
                             }
                         } else {
-                            break 'stream;
+                            return false;
                         }
                     }
                     if !build_huff(st, lens, nlit, ll_c, ll_s, 288) || !build_huff(st, lens.add(nlit), ndist, d_c, d_s, 32) {
-                        break 'stream;
+                        return false;
                     }
                 }
                 loop {
                     let sym = decode_sym(st, ll_c, ll_s);
                     if sym < 0 {
-                        break 'stream;
+                        return false;
                     }
                     if sym < 256 {
                         if !emit_byte(st, sym as u8) {
-                            break 'stream;
+                            return false;
                         }
                     } else if sym == 256 {
                         break;
@@ -563,46 +712,106 @@ unsafe extern "C" fn ram_entry(comp_len: u32, raw_len: u32) -> ! {
                         let lex = read_volatile(LEN_EXTRA.as_ptr().add(li));
                         let extra = if lex > 0 { get_bits(st, lex) } else { 0 };
                         if extra < 0 {
-                            break 'stream;
+                            return false;
                         }
                         let len = read_volatile(LEN_BASE.as_ptr().add(li)) as usize + extra as usize;
                         let dsym = decode_sym(st, d_c, d_s);
                         if !(0..30).contains(&dsym) {
-                            break 'stream;
+                            return false;
                         }
                         let dex = read_volatile(DIST_EXTRA.as_ptr().add(dsym as usize));
                         let dextra = if dex > 0 { get_bits(st, dex) } else { 0 };
                         if dextra < 0 {
-                            break 'stream;
+                            return false;
                         }
                         let dist = read_volatile(DIST_BASE.as_ptr().add(dsym as usize)) as usize + dextra as usize;
                         if dist == 0 || dist > WIN_SIZE {
-                            break 'stream;
+                            return false;
                         }
                         let mut k = 0usize;
                         while k < len {
                             let idx = (*st).wpos.wrapping_sub(dist) & WIN_MASK;
                             let b = read_volatile(WIN_PTR.add(idx));
                             if !emit_byte(st, b) {
-                                break 'stream;
+                                return false;
                             }
                             k += 1;
                         }
                     } else {
-                        break 'stream;
+                        return false;
                     }
                 }
             } else {
-                break 'stream;
+                return false;
             }
             if bfinal != 0 {
-                break;
+                return (*st).written == raw_len && (*st).page_pos == 0;
+            }
+        }
+    }
+}
+
+#[inline(never)]
+#[link_section = ".ota_ram.text"]
+unsafe extern "C" fn ram_entry(comp_len: u32, raw_len: u32) -> ! {
+    unsafe {
+        let st = WORK_PTR;
+        wdt_feed();
+
+        // Pass 1 (dry-run): full inflate + page-0 vector/model-tag check + SHA-256 verification
+        // in SRAM BEFORE unlocking or touching a single byte of internal MCU flash.
+        let mut verified = inflate_stream(st, comp_len, raw_len, true) && (*st).page0_ok;
+        if verified {
+            // Finalise SHA-256: raw_len is a multiple of 2048 (and 64), so sha_n == 0 here.
+            let bp = (*st).sha_buf.as_mut_ptr();
+            write_volatile(bp.add(0), 0x80);
+            let mut i = 1usize;
+            while i < 56 {
+                write_volatile(bp.add(i), 0);
+                i += 1;
+            }
+            let bits = (raw_len as u64) << 3;
+            write_volatile(bp.add(56), (bits >> 56) as u8);
+            write_volatile(bp.add(57), (bits >> 48) as u8);
+            write_volatile(bp.add(58), (bits >> 40) as u8);
+            write_volatile(bp.add(59), (bits >> 32) as u8);
+            write_volatile(bp.add(60), (bits >> 24) as u8);
+            write_volatile(bp.add(61), (bits >> 16) as u8);
+            write_volatile(bp.add(62), (bits >> 8) as u8);
+            write_volatile(bp.add(63), bits as u8);
+            sha_block(st);
+
+            let hp = (*st).sha_h.as_ptr();
+            i = 0;
+            while i < 8 {
+                if read_volatile(hp.add(i)) != read_volatile(WANT_SHA_PTR.add(i)) {
+                    verified = false;
+                    break;
+                }
+                i += 1;
             }
         }
 
-        // Lock both Flash banks and reset into the newly flashed firmware.
-        wr(FLASH_BASE + FLASH_CTRL_OFF, CTRL_OPLK);
-        wr(FLASH_BASE + FLASH_CTRL_OFF + FLASH_BANK2_OFF, CTRL_OPLK);
+        if verified {
+            // Ensure HICK (internal RC oscillator used by the AT32F403A flash controller) is running.
+            wdt_feed();
+            wr(CRM_CTRL, rd(CRM_CTRL) | CRM_CTRL_HICKEN);
+            while rd(CRM_CTRL) & CRM_CTRL_HICKSTBL == 0 {}
+
+            // Unlock both Flash banks once.
+            wr(FLASH_BASE + FLASH_UNLOCK_OFF, KEY1);
+            wr(FLASH_BASE + FLASH_UNLOCK_OFF, KEY2);
+            wr(FLASH_BASE + FLASH_UNLOCK_OFF + FLASH_BANK2_OFF, KEY1);
+            wr(FLASH_BASE + FLASH_UNLOCK_OFF + FLASH_BANK2_OFF, KEY2);
+
+            // Pass 2: stream-inflate from SPI flash directly into 2 KB MCU flash pages.
+            let _ = inflate_stream(st, comp_len, raw_len, false);
+
+            // Lock both Flash banks.
+            wr(FLASH_BASE + FLASH_CTRL_OFF, CTRL_OPLK);
+            wr(FLASH_BASE + FLASH_CTRL_OFF + FLASH_BANK2_OFF, CTRL_OPLK);
+        }
+
         wr(GPIOC_CLR, LED_GREEN_BIT);
         asm!("dsb sy", options(nostack));
         wr(SCB_AIRCR, 0x05FA_0004);
@@ -619,14 +828,24 @@ extern "C" {
     static __siota_ram: u32;
 }
 
-/// Copies `.ota_ram` from slow flash into `0x2000_0000`, resets MSP to top of SRAM, and jumps into
+/// Copies `.ota_ram` from slow flash into `0x2001_7000`, resets MSP below `.ota_ram`, and jumps into
 /// `ram_entry(comp_len, raw_len)`. Never returns; ends in a hardware system reset.
 ///
-/// Caller must have already:
-/// - Verified the staged image in SPI flash (comp SHA-256, dry-run inflate, raw SHA-256, model tags, vectors)
-/// - Stopped RF, DSP, GPS and storage writer
-/// - Flushed any BLE/UART ACK bytes
-pub unsafe fn launch(comp_len: u32, raw_len: u32) -> ! {
+/// Inside RAM, `ram_entry` runs a full dry-run inflate + page-0 vector/model-tag check + raw SHA-256
+/// verification before unlocking or erasing a single byte of MCU flash.
+pub unsafe fn launch(comp_len: u32, raw_len: u32, raw_sha: &[u8; 32]) -> ! {
+    // Decode expected raw SHA-256 into 8 big-endian words on stack before disabling interrupts / clobbering `.bss`.
+    let mut want = [0u32; 8];
+    let mut k = 0usize;
+    while k < 8 {
+        want[k] = u32::from_be_bytes([
+            raw_sha[4 * k],
+            raw_sha[4 * k + 1],
+            raw_sha[4 * k + 2],
+            raw_sha[4 * k + 3],
+        ]);
+        k += 1;
+    }
     unsafe {
         cortex_m::interrupt::disable();
         wr(SYST_CSR, 0);
@@ -637,6 +856,11 @@ pub unsafe fn launch(comp_len: u32, raw_len: u32) -> ! {
             i += 1;
         }
         wdt_feed();
+        k = 0;
+        while k < 8 {
+            write_volatile(WANT_SHA_PTR.add(k), want[k]);
+            k += 1;
+        }
         // Switch MSP below `.ota_ram` (0x2001_7000), copy `.ota_ram` words from flash LMA (`__siota_ram`)
         // to SRAM VMA (`__sota_ram` = 0x2001_7000) using registers only (zero stack touches), then branch into RAM.
         let dst = core::ptr::addr_of!(__sota_ram) as u32;

@@ -12,12 +12,8 @@ use crate::store::Store;
 use embassy_time::Timer;
 use ferrite_app::lights::{xfer_flash, XFER_LINGER_MS};
 use ferrite_app::ports::Port;
-use ferrite_core::inflate::Inflater;
 use ferrite_core::link::{self as wire, msg, Status, MAX_PAYLOAD, MAX_WIRE};
-use ferrite_core::ota::{
-    self, check_first_page, Meta, Req, CHUNK_MAX, FLAG_ACK, HEADER_LEN, MCU_PAGE, SECTOR, STAGE_DATA_ADDR,
-    STAGE_HEADER_ADDR,
-};
+use ferrite_core::ota::{self, Meta, Req, CHUNK_MAX, FLAG_ACK, HEADER_LEN, SECTOR, STAGE_DATA_ADDR, STAGE_HEADER_ADDR};
 use ferrite_core::part::crc32;
 use ferrite_core::sha256::Sha256;
 use ferrite_core::VERSION;
@@ -89,11 +85,12 @@ async fn erase_and_program<N: Nor>(nor: &mut N, addr: u32, data: &[u8]) -> bool 
     true
 }
 
-/// Full dry-run verification of the staged compressed image in SPI flash BEFORE touching MCU flash.
-/// Non-async so the 33.5 KB `Inflater` lives on the stack only during verification, never in the task future.
+/// Verifies the compressed stream's SHA-256 in SPI flash using < 512 B of stack (no 32 KB
+/// sliding window on the Embassy thread stack). Full dry-run inflate + page-0 vector/model-tag
+/// check + raw SHA-256 verification then run inside [`crate::ota_ram::launch`] with 92 KB of clean
+/// SRAM before a single byte of MCU flash is unlocked or erased.
 #[inline(never)]
 fn verify_staged<N: Nor>(nor: &mut N, meta: &Meta) -> Result<(), &'static str> {
-    // 1. Verify SHA-256 of the compressed stream in SPI flash.
     let mut csha = Sha256::new();
     let mut buf = [0u8; 256];
     let mut off = 0u32;
@@ -102,80 +99,12 @@ fn verify_staged<N: Nor>(nor: &mut N, meta: &Meta) -> Result<(), &'static str> {
         nor.read(STAGE_DATA_ADDR + off, &mut buf[..n]).map_err(|_| "spi read failed")?;
         csha.update(&buf[..n]);
         off += n as u32;
-        if (off & 0x3FFF) == 0 {
+        if (off & 0x0FFF) == 0 {
             crate::hal::wdt::feed();
         }
     }
     if csha.finish() != meta.comp_sha256 {
         return Err("compressed sha256 mismatch");
-    }
-
-    // 2. Dry-run inflate the entire stream, checking length, first 2 KB page (vectors + model tags) and raw SHA-256.
-    let mut inf = Inflater::new();
-    let mut rsha = Sha256::new();
-    let mut page0 = [0u8; MCU_PAGE as usize];
-    let mut spi_off = 0u32;
-    let mut spi_pos = 0usize;
-    let mut spi_len = 0usize;
-    let mut spi_err = false;
-    let mut out_len = 0u32;
-    let mut out_buf = [0u8; 64];
-    let mut out_pos = 0usize;
-
-    let got = inf.inflate(
-        &mut || {
-            if spi_pos >= spi_len {
-                if spi_off >= meta.comp_len {
-                    return None;
-                }
-                let n = (meta.comp_len - spi_off).min(buf.len() as u32) as usize;
-                if nor.read(STAGE_DATA_ADDR + spi_off, &mut buf[..n]).is_err() {
-                    spi_err = true;
-                    return None;
-                }
-                spi_off += n as u32;
-                spi_pos = 0;
-                spi_len = n;
-                if (spi_off & 0x1FFF) == 0 {
-                    crate::hal::wdt::feed();
-                }
-            }
-            let b = buf[spi_pos];
-            spi_pos += 1;
-            Some(b)
-        },
-        &mut |b| {
-            if out_len >= meta.raw_len {
-                return false;
-            }
-            if (out_len as usize) < page0.len() {
-                page0[out_len as usize] = b;
-            }
-            out_buf[out_pos] = b;
-            out_pos += 1;
-            if out_pos == out_buf.len() {
-                rsha.update(&out_buf);
-                out_pos = 0;
-            }
-            out_len += 1;
-            true
-        },
-    );
-    if spi_err {
-        return Err("spi read failed during inflate");
-    }
-    if out_pos > 0 {
-        rsha.update(&out_buf[..out_pos]);
-    }
-    let Some(total) = got else {
-        return Err("deflate stream corrupt");
-    };
-    if total != meta.raw_len {
-        return Err("decompressed length mismatch");
-    }
-    check_first_page(&page0, meta.raw_len)?;
-    if rsha.finish() != meta.raw_sha256 {
-        return Err("firmware sha256 mismatch");
     }
     Ok(())
 }
@@ -183,6 +112,7 @@ fn verify_staged<N: Nor>(nor: &mut N, meta: &Meta) -> Result<(), &'static str> {
 /// Runs the OTA session from the accepted `BEGIN` on; never returns (always resets).
 #[allow(clippy::await_holding_refcell_ref)]
 pub async fn run(store: &'static Store, lcd: &mut impl Panel, port: Port, seq: u8, meta: Meta, leds: bool) -> ! {
+    crate::hal::clock::set_low(false);
     while !store.idle() {
         Timer::after_millis(10).await;
     }
@@ -386,9 +316,10 @@ pub async fn run(store: &'static Store, lcd: &mut impl Panel, port: Port, seq: u
                         // Allow BT513 to flush the final ACK notification over BLE before MCU halts.
                         Timer::after_millis(if port == Port::Bt { 400 } else { 150 }).await;
                         screen(lcd, b"Flashing MCU - do not turn off");
-                        // SAFETY: image fully verified (comp SHA-256, dry-run inflate, vectors, model tags, raw SHA-256);
-                        // RF/DSP/GPS/store are stopped; launch copies `.ota_ram` to SRAM and resets after flashing.
-                        unsafe { crate::ota_ram::launch(meta.comp_len, meta.raw_len) };
+                        // SAFETY: comp SHA-256 verified; RF/DSP/GPS/store are stopped; launch copies `.ota_ram` to SRAM,
+                        // runs full dry-run inflate + page-0 vector/model-tag + raw SHA-256 check in RAM before unlocking
+                        // or erasing any MCU flash, then flashes and resets.
+                        unsafe { crate::ota_ram::launch(meta.comp_len, meta.raw_len, &meta.raw_sha256) };
                     }
                     Err(why) => {
                         screen(lcd, b"Verify failed");
