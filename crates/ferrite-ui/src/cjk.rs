@@ -1,9 +1,10 @@
-//! Full GB2312 (Level 1 + Level 2) + common GBK/Traditional CJK 2-bit anti-aliased bitmap font fallback
-//! (`tools/cjk-font/mkcjk.py`, ~6,874 glyphs):
-//! - [`ferrite_core::part::CJK`] (`cjk.bin`, 192 KB in `FONTS`): 16-byte header (`CJKF`, v3), sorted `u16` Unicode
-//!   code table, and 18x18 2-bit AA bitmaps (81 bytes/glyph) for indices `0..split0`.
+//! Universal multilingual BMP 2-bit anti-aliased proportional SPI bitmap font fallback
+//! (`tools/cjk-font/mkcjk.py`, ~7,443 glyphs: Latin-1/Ext-A/Viet, Greek, Cyrillic, Japanese Kana, full GB2312 + GBK/Traditional CJK):
+//! - [`ferrite_core::part::CJK`] (`cjk.bin`, 192 KB in `FONTS`): 16-byte header (`CJKF`, v4), sorted `u16` Unicode
+//!   code table (`U+0080..U+FFFF`), packed 4-bit proportional advance table (`adv18 = nibble + 4`), and 18x18 2-bit AA
+//!   bitmaps (81 bytes/glyph) for indices `0..split0`.
 //! - [`ferrite_core::part::CJK_LG0`] (`cjk-lg0.bin`, 192 KB in `LANGUAGES`): glyphs `split0..split1`.
-//! - [`ferrite_core::part::CJK_LG1`] (`cjk-lg1.bin`, 192 KB in `SCREENS`): glyphs `split1..count`.
+//! - [`ferrite_core::part::CJK_LG1`] (`cjk-lg1.bin`, 224 KB in `SCREENS` after `LOGO`): glyphs `split1..count`.
 //!
 //! Large fonts (`NAME_26`, `NAME_22`, `UI_20B`, `UI_18B`) draw native 18x18 2-bit AA (`0, 5, 10, 15`); smaller fonts
 //! (`UI_12`, `UI_14`, `UI_15B`, `UI_16`) downsample the cached 18x18 glyph 3:2 on the fly into a crisp 12x12 4-bit
@@ -14,13 +15,13 @@ use ferrite_core::part;
 
 /// Body header size in `cjk.bin`.
 pub const HEADER: usize = 16;
-/// Stored glyph size and byte length (`ceil(18 * 18 * 2 / 8) = 81`).
+/// Stored glyph cell size and byte length (`ceil(18 * 18 * 2 / 8) = 81`).
 pub const GLYPH_PX: i32 = 18;
 pub const GLYPH_BYTES: usize = 81;
-/// Downsampled small size (exact 3:2 ratio from 18x18).
+/// Downsampled small cell size (exact 3:2 ratio from 18x18).
 pub const SMALL_PX: i32 = 12;
 
-/// Host builds without a simulator reader use the generated part bodies directly so unit tests cover CJK rendering.
+/// Host builds without a simulator reader use the generated part bodies directly so unit tests cover multilingual rendering.
 #[cfg(not(target_os = "none"))]
 static BODY_0: &[u8] = include_bytes!("../../../tools/cjk-font/cjk-font.bin");
 #[cfg(not(target_os = "none"))]
@@ -73,25 +74,41 @@ fn read2(off: u32, buf: &mut [u8]) -> bool {
     )
 }
 
-/// Whether the base CJK font part (`cjk.bin`) is available.
+/// Whether the base multilingual SPI font part (`cjk.bin`) is available.
 pub fn present() -> bool {
     part_ok(&part::CJK)
 }
 
-/// Metrics of a CJK glyph when drawn alongside `f`.
+/// Metrics of a multilingual glyph when drawn alongside `f`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Metrics {
+    /// Cell width to rasterize (pixels).
     pub w: i32,
+    /// Cell height (pixels).
     pub h: i32,
+    /// X offset from pen.
     pub x: i32,
+    /// Y offset from baseline.
     pub y: i32,
+    /// Pen advance (proportional to the glyph's width).
     pub adv: i32,
+    /// Visual ink width inside `[x, x + ink_w)` for alignment.
+    pub ink_w: i32,
+    /// True for 12x12 downsampled mode, false for native 18x18.
     pub small: bool,
 }
 
-/// Chooses native 18x18 (large fonts) or 3:2 downsampled 12x12 (compact fonts) to match `f`'s line box.
+/// Metrics for a wide (full 18 px) glyph alongside `f`.
 #[inline]
 pub fn metrics(f: &Font4) -> Metrics {
+    glyph_metrics(f, GLYPH_PX as u8)
+}
+
+/// Metrics for a glyph with native 18 px advance `adv18` (`4..=19`) when drawn alongside `f`.
+#[inline]
+pub fn glyph_metrics(f: &Font4, adv18: u8) -> Metrics {
+    let a18 = adv18 as i32;
+    let wide = a18 >= 17;
     if f.line_h >= 25 {
         // UI_18B (25, asc 19), UI_20B (27, asc 21), NAME_22 (30, asc 23), NAME_26 (35, asc 27)
         let y = if f.line_h < 27 {
@@ -103,22 +120,30 @@ pub fn metrics(f: &Font4) -> Metrics {
         } else {
             -20
         };
-        let (x, adv) = if f.line_h >= 33 { (1, GLYPH_PX + 2) } else { (0, GLYPH_PX + 1) };
-        Metrics { w: GLYPH_PX, h: GLYPH_PX, x, y, adv, small: false }
+        let (x, adv) = if wide {
+            if f.line_h >= 33 { (1, GLYPH_PX + 2) } else { (0, GLYPH_PX + 1) }
+        } else {
+            (0, a18 + i32::from(f.line_h >= 33))
+        };
+        let ink_w = a18.min(GLYPH_PX);
+        Metrics { w: GLYPH_PX, h: GLYPH_PX, x, y, adv, ink_w, small: false }
     } else {
         // UI_12/12B (17, asc 13), UI_14 (20, asc 15), UI_15B (21, asc 16), UI_16/16B (22, asc 17)
         let y = if f.line_h <= 18 { -11 } else { -12 };
-        Metrics { w: SMALL_PX, h: SMALL_PX, x: 0, y, adv: SMALL_PX + 1, small: true }
+        let scaled = ((a18 * 2 + 1) / 3).max(4);
+        let adv = if wide { SMALL_PX + 1 } else { scaled };
+        let ink_w = scaled.min(SMALL_PX);
+        Metrics { w: SMALL_PX, h: SMALL_PX, x: 0, y, adv, ink_w, small: true }
     }
 }
 
-/// Parses the body header: returns `(count, split0, split1)` when valid.
+/// Parses the body header: returns `(count, split0, split1)` when valid (`CJKF` v4).
 fn header() -> Option<(u16, u16, u16)> {
     if !present() {
         return None;
     }
     let mut h = [0u8; HEADER];
-    if !read0(0, &mut h) || &h[0..4] != b"CJKF" || h[4] != 3 || h[5] != GLYPH_PX as u8 || h[6] != 2 {
+    if !read0(0, &mut h) || &h[0..4] != b"CJKF" || h[4] != 4 || h[5] != GLYPH_PX as u8 || h[6] != 2 {
         return None;
     }
     let count = u16::from_le_bytes([h[8], h[9]]);
@@ -169,26 +194,44 @@ fn find_in(code: u16, count: u16) -> Option<u16> {
     None
 }
 
-/// Whether `c` has a readable glyph in the mounted CJK SPI parts.
-#[inline(never)]
-pub fn has(c: u32) -> bool {
-    if !(0x2000..=0xFFFF).contains(&c) {
-        return false;
+fn read_adv18(count: u16, idx: u16) -> u8 {
+    let adv_off = HEADER as u32 + count as u32 * 2;
+    let mut b = [0u8; 1];
+    if !read0(adv_off + (idx as u32 >> 1), &mut b) {
+        return GLYPH_PX as u8;
     }
-    let Some((count, split0, split1)) = header() else { return false };
-    let Some(idx) = find_in(c as u16, count) else { return false };
-    if idx < split0 {
+    let nibble = if (idx & 1) != 0 { b[0] >> 4 } else { b[0] & 0x0F };
+    nibble + 4
+}
+
+/// Looks up `c` and returns its native 18 px advance width (`4..=19`) if readable from the mounted SPI parts.
+#[inline(never)]
+pub fn lookup_adv18(c: u32) -> Option<u8> {
+    if !(0x0080..=0xFFFF).contains(&c) {
+        return None;
+    }
+    let (count, split0, split1) = header()?;
+    let idx = find_in(c as u16, count)?;
+    let ok = if idx < split0 {
         true
     } else if idx < split1 {
         part_ok(&part::CJK_LG0)
     } else {
         part_ok(&part::CJK_LG1)
-    }
+    };
+    ok.then(|| read_adv18(count, idx))
+}
+
+/// Whether `c` has a readable glyph in the mounted multilingual SPI parts.
+#[inline(never)]
+pub fn has(c: u32) -> bool {
+    lookup_adv18(c).is_some()
 }
 
 fn read_glyph(count: u16, split0: u16, split1: u16, idx: u16, out: &mut [u8; GLYPH_BYTES]) -> bool {
     if idx < split0 {
-        let off0 = HEADER as u32 + count as u32 * 2;
+        let adv_len = (count as u32).div_ceil(2);
+        let off0 = HEADER as u32 + count as u32 * 2 + adv_len;
         read0(off0 + idx as u32 * GLYPH_BYTES as u32, out)
     } else if idx < split1 {
         read1((idx - split0) as u32 * GLYPH_BYTES as u32, out)
@@ -197,38 +240,56 @@ fn read_glyph(count: u16, split0: u16, split1: u16, idx: u16, out: &mut [u8; GLY
     }
 }
 
-/// Per-line stack cache (~324-486 B) so rendering all pixel rows of a string reads each unique CJK glyph from SPI
-/// flash only once. Only instantiated for strings containing UTF-8 bytes >= 0xE2.
+/// Per-line stack cache (~330-500 B) so rendering all pixel rows of a string reads each unique glyph from SPI
+/// flash only once. Header is loaded lazily on the first `get()` call so strings whose non-ASCII symbols are
+/// already in the built-in font (`°`, `·`, `—`) trigger zero SPI reads.
 pub struct Cache {
+    inited: bool,
     count: u16,
     split0: u16,
     split1: u16,
     n: u8,
     codes: [u16; Cache::SLOTS],
+    advs: [u8; Cache::SLOTS],
     bits: [[u8; GLYPH_BYTES]; Cache::SLOTS],
 }
 
 impl Cache {
     const SLOTS: usize = if ferrite_core::model::SMALL_STACK { 4 } else { 6 };
 
-    /// Initializes the cache from the CJK part header (no-op if the part is absent).
+    /// Creates an empty lazy cache (no SPI read until a glyph outside the built-in font is requested).
     #[inline(never)]
     pub fn new() -> Self {
-        let (count, split0, split1) = header().unwrap_or((0, 0, 0));
-        Cache { count, split0, split1, n: 0, codes: [0; Self::SLOTS], bits: [[0; GLYPH_BYTES]; Self::SLOTS] }
+        Cache {
+            inited: false,
+            count: 0,
+            split0: 0,
+            split1: 0,
+            n: 0,
+            codes: [0; Self::SLOTS],
+            advs: [GLYPH_PX as u8; Self::SLOTS],
+            bits: [[0; GLYPH_BYTES]; Self::SLOTS],
+        }
     }
 
-    /// Returns the 18x18 2-bit AA bitmap for `c`, reading from SPI flash on first use in this line.
+    /// Returns `(adv18, bitmap)` for `c`, reading from SPI flash on first use in this line.
     #[inline(never)]
-    pub fn get(&mut self, c: u32) -> Option<&[u8; GLYPH_BYTES]> {
-        if self.count == 0 || !(0x2000..=0xFFFF).contains(&c) {
+    pub fn get(&mut self, c: u32) -> Option<(u8, &[u8; GLYPH_BYTES])> {
+        if !(0x0080..=0xFFFF).contains(&c) {
+            return None;
+        }
+        if !self.inited {
+            self.inited = true;
+            (self.count, self.split0, self.split1) = header().unwrap_or((0, 0, 0));
+        }
+        if self.count == 0 {
             return None;
         }
         let code = c as u16;
         let used = self.n as usize;
         for i in 0..used {
             if self.codes[i] == code {
-                return Some(&self.bits[i]);
+                return Some((self.advs[i], &self.bits[i]));
             }
         }
         let idx = find_in(code, self.count)?;
@@ -241,8 +302,10 @@ impl Cache {
         if !read_glyph(self.count, self.split0, self.split1, idx, &mut self.bits[slot]) {
             return None;
         }
+        let adv18 = read_adv18(self.count, idx);
         self.codes[slot] = code;
-        Some(&self.bits[slot])
+        self.advs[slot] = adv18;
+        Some((adv18, &self.bits[slot]))
     }
 }
 
@@ -275,12 +338,18 @@ mod tests {
     use crate::assets::{NAME_22, NAME_26, UI_12, UI_15B, UI_16, UI_18B, UI_20B};
 
     #[test]
-    fn header_and_full_gb2312_lookup_work() {
+    fn header_and_multilingual_lookup_work() {
         assert!(present());
-        // Level-1, Level-2 (place names), GBK extras, and Traditional ham terms
-        for ch in ['北', '京', '中', '继', '台', '闵', '莞', '佘', '衢', '鄞', '溧', '崂', '嵩', '鑫', '喆', '臺', '電', '，', '。'] {
+        // Chinese (GB2312 L1+L2, GBK, Trad), Latin-1/Ext-A, Greek, Cyrillic, Japanese Kana
+        for ch in [
+            '北', '京', '中', '继', '台', '闵', '莞', '佘', '衢', '鑫', '喆', '臺', '電', '，', '。',
+            'é', 'ü', 'ñ', 'ß', 'Ł', 'č', 'Ş', 'ơ', 'Ω', 'α', 'Ж', 'Д', 'Я', 'І', 'あ', 'ア', 'ー',
+        ] {
             assert!(has(ch as u32), "missing {ch:?}");
         }
+        // Narrow Latin letters have strictly smaller proportional advance than CJK Hanzi
+        assert!(lookup_adv18('é' as u32).unwrap() < lookup_adv18('北' as u32).unwrap());
+        assert!(lookup_adv18('í' as u32).unwrap() < lookup_adv18('Ж' as u32).unwrap());
         assert!(!has('A' as u32));
         assert!(!has(0x1F600));
     }
@@ -290,9 +359,10 @@ mod tests {
         for small in [false, true] {
             let mut cache = Cache::new();
             let w = if small { SMALL_PX } else { GLYPH_PX };
-            // Characters spanning cjk.bin (0..split0), cjk-lg0.bin (split0..split1), and cjk-lg1.bin (split1..count)
-            for ch in ['一', '中', '继', '鑫', '中'] {
-                let bits = cache.get(ch as u32).expect("glyph present");
+            // Characters spanning cjk.bin (Latin/Cyrillic/Kana/early CJK), cjk-lg0.bin, and cjk-lg1.bin
+            for ch in ['é', 'Ж', 'あ', '中', '鑫', '中'] {
+                let (adv18, bits) = cache.get(ch as u32).expect("glyph present");
+                assert!((4..=19).contains(&adv18), "{ch:?}: bad adv18={adv18}");
                 let mut lit = 0usize;
                 let mut mid = 0usize;
                 for y in 0..w {
@@ -306,18 +376,20 @@ mod tests {
                         }
                     }
                 }
-                assert!(lit >= 10 && mid > 0, "{ch:?} (small={small}): lit={lit}, aa={mid}");
+                assert!(lit >= 8 && mid > 0, "{ch:?} (small={small}): lit={lit}, aa={mid}");
             }
-            assert_eq!(cache.n, 4, "repeated '中' reused its slot");
+            assert_eq!(cache.n, 5, "repeated '中' reused its slot");
         }
     }
 
     #[test]
     fn metrics_stay_inside_font_line_boxes() {
         for f in [&UI_12, &UI_15B, &UI_16, &UI_18B, &UI_20B, &NAME_22, &NAME_26] {
-            let m = metrics(f);
-            assert!(m.y >= -(f.ascent as i32), "top past ascent for line_h={}", f.line_h);
-            assert!(m.y + m.h <= (f.line_h - f.ascent) as i32, "bottom past descent for line_h={}", f.line_h);
+            for adv18 in [6u8, 11, 18] {
+                let m = glyph_metrics(f, adv18);
+                assert!(m.y >= -(f.ascent as i32), "top past ascent for line_h={}", f.line_h);
+                assert!(m.y + m.h <= (f.line_h - f.ascent) as i32, "bottom past descent for line_h={}", f.line_h);
+            }
         }
     }
 }

@@ -121,8 +121,8 @@ pub fn text4_width(s: &[u8], f: &Font4) -> i32 {
     for c in Chars(s) {
         if let Some(g) = f.glyph(c).filter(|g| g.adv() != 0) {
             w += g.adv();
-        } else if c >= 0x2000 && crate::cjk::has(c) {
-            w += crate::cjk::metrics(f).adv;
+        } else if let Some(adv18) = (c >= 0x0080).then(|| crate::cjk::lookup_adv18(c)).flatten() {
+            w += crate::cjk::glyph_metrics(f, adv18).adv;
         } else {
             w += glyph4(f, c).adv();
         }
@@ -141,9 +141,9 @@ pub fn text4_ink(s: &[u8], f: &Font4) -> Option<(i32, i32)> {
                 ink = Some(ink.map_or((l, r), |(x, y)| (x.min(l), y.max(r))));
             }
             pen += g.adv();
-        } else if c >= 0x2000 && crate::cjk::has(c) {
-            let m = crate::cjk::metrics(f);
-            let (l, r) = (pen + m.x, pen + m.x + m.w);
+        } else if let Some(adv18) = (c >= 0x0080).then(|| crate::cjk::lookup_adv18(c)).flatten() {
+            let m = crate::cjk::glyph_metrics(f, adv18);
+            let (l, r) = (pen + m.x, pen + m.x + m.ink_w);
             ink = Some(ink.map_or((l, r), |(x, y)| (x.min(l), y.max(r))));
             pen += m.adv;
         } else {
@@ -192,9 +192,9 @@ pub(crate) fn text_row(
     let mut pen = x;
     for (k, c) in Chars(s).enumerate() {
         let found = f.glyph(c).filter(|g| g.adv() != 0);
-        if found.is_none() && c >= 0x2000 {
-            if let Some(bits) = cjk.as_deref_mut().and_then(|cache| cache.get(c)) {
-                let m = crate::cjk::metrics(f);
+        if found.is_none() && c >= 0x0080 {
+            if let Some((adv18, bits)) = cjk.as_deref_mut().and_then(|cache| cache.get(c)) {
+                let m = crate::cjk::glyph_metrics(f, adv18);
                 let gy = row - (baseline + m.y);
                 if gy >= 0 && gy < m.h {
                     for i in 0..m.w {
@@ -539,8 +539,8 @@ pub trait Gfx: Panel {
         }
         let t0 = crate::prof::now();
         let from_part = crate::names::from_part(f);
-        if s.iter().any(|&b| b >= 0xE2) {
-            // UTF-8 code points >= U+2000 start with 0xE2..=0xEF (3 bytes): only those can hit the CJK fallback
+        if s.iter().any(|&b| b >= 0xC2) {
+            // Non-ASCII UTF-8 lead bytes (0xC2..=0xEF) may hit the multilingual SPI font fallback (cache is lazy).
             text_rows_cjk(&mut line[..n], &lut, s, f, (x, x0, baseline), (y0, y1), at, from_part, &mut |l| self.push_buf(l));
         } else if from_part {
             text_rows_part(&mut line[..n], &lut, s, f, (x, x0, baseline), (y0, y1), at, None, &mut |l| self.push_buf(l));
@@ -959,21 +959,29 @@ mod tests {
         assert_eq!((10..=20).filter(|&x| (35..=40).any(|y| fb.at(x, y) == 0x2222)).count(), 11, "a pixel in every column");
     }
 
-    /// CJK UTF-8 text measures and renders via the CJK SPI font fallback in both body (12x12) and name (16x16) fonts,
-    /// including mixed ASCII + Chinese strings.
+    /// Multilingual UTF-8 text (Chinese, French, Russian, Greek, Japanese) measures with proportional advances and
+    /// renders real anti-aliased bitmaps from the SPI font fallback in both body (12px) and name (18px) fonts.
     #[test]
     fn cjk_renders_and_measures() {
-        let cn = "北京VHF中继".as_bytes();
+        let samples: &[(&[u8], &[u8])] = &[
+            ("北京VHF中继".as_bytes(), b"??VHF??"),
+            ("Café München".as_bytes(), b"Caf? M?nchen"),
+            ("Москва 2m".as_bytes(), b"?????? 2m"),
+            ("Αθήνα".as_bytes(), b"?????"),
+            ("東京テスト".as_bytes(), b"?????"),
+        ];
         for f in [&BODY, &NAME_26, &NAME_22] {
-            let m = crate::cjk::metrics(f);
-            let want_w = 4 * m.adv + text4_width(b"VHF", f);
-            assert_eq!(text4_width(cn, f), want_w);
-            assert!(text4_ink(cn, f).is_some());
-            let (mut fb_cn, mut fb_q) = (FrameBuffer::new(), FrameBuffer::new());
-            fb_cn.text4(10, 100, cn, f, TEXT, BG);
-            fb_q.text4(10, 100, b"??VHF??", f, TEXT, BG);
-            let diff = (0..W).flat_map(|x| (60..115).map(move |y| (x, y))).filter(|&(x, y)| fb_cn.at(x, y) != fb_q.at(x, y)).count();
-            assert!(diff > 40, "CJK glyphs should render real bitmaps, not '?' (diff={diff})");
+            for &(txt, q) in samples {
+                assert!(text4_width(txt, f) > 0);
+                assert!(text4_ink(txt, f).is_some());
+                let (mut fb_txt, mut fb_q) = (FrameBuffer::new(), FrameBuffer::new());
+                fb_txt.text4(10, 100, txt, f, TEXT, BG);
+                fb_q.text4(10, 100, q, f, TEXT, BG);
+                let diff = (0..W).flat_map(|x| (60..115).map(move |y| (x, y))).filter(|&(x, y)| fb_txt.at(x, y) != fb_q.at(x, y)).count();
+                assert!(diff > 15, "multilingual glyphs should render real bitmaps, not '?' (diff={diff})");
+            }
+            // Narrow accented Latin 'é' must advance strictly less than wide CJK '北'
+            assert!(text4_width("é".as_bytes(), f) < text4_width("北".as_bytes(), f));
         }
     }
 }

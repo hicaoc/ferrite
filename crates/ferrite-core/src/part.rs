@@ -49,13 +49,14 @@ pub const NAMES: Kind = Kind { magic: *b"FNMF", file: "names.bin", slot: crate::
 /// APRS-3.3 (ferrite#593): the APRS symbols' icons (tools/aprs-symbols: our own set), the next 32 KB of the fonts
 /// region (0x288000): a header ("APSY", 16 B) and 188 icons of 16x16 4-bit grey, the primary table then the alternate.
 pub const SYMBOLS: Kind = Kind { magic: *b"FSYM", file: "aprs-symbols.bin", slot: crate::layout::FONTS.start + 0x8000..crate::layout::FONTS.start + 0x10000 };
-/// Full GB2312 (Level 1 + Level 2) + common GBK/Traditional CJK 18x18 2-bit AA bitmap font (~6,874 glyphs):
-/// - `CJK` (`cjk.bin`, 192 KB in `FONTS`): header + sorted code table + glyphs 0..split0.
+/// Universal multilingual 18x18 2-bit AA proportional bitmap font (~7,443 glyphs: Latin-1/Ext-A/Viet, Greek,
+/// Cyrillic, Japanese Kana, full GB2312 + GBK/Traditional CJK):
+/// - `CJK` (`cjk.bin`, 192 KB in `FONTS`): header + sorted code table + packed advance table + glyphs 0..split0.
 /// - `CJK_LG0` (`cjk-lg0.bin`, 192 KB in `LANGUAGES`): glyphs split0..split1.
-/// - `CJK_LG1` (`cjk-lg1.bin`, 192 KB in `SCREENS`): glyphs split1..count.
+/// - `CJK_LG1` (`cjk-lg1.bin`, 224 KB in `SCREENS` after `LOGO`): glyphs split1..count.
 pub const CJK: Kind = Kind { magic: *b"FCJK", file: "cjk.bin", slot: crate::layout::FONTS.start + 0x1_0000..crate::layout::FONTS.end };
 pub const CJK_LG0: Kind = Kind { magic: *b"FCJ0", file: "cjk-lg0.bin", slot: crate::layout::LANGUAGES };
-pub const CJK_LG1: Kind = Kind { magic: *b"FCJ1", file: "cjk-lg1.bin", slot: crate::layout::SCREENS.start + 0x1_0000..crate::layout::SCREENS.end };
+pub const CJK_LG1: Kind = Kind { magic: *b"FCJ1", file: "cjk-lg1.bin", slot: crate::layout::SCREENS.start + 0x8000..crate::layout::SCREENS.end };
 
 /// Every kind, in the order [`mount`]'s bits and the `.ffw`'s parts list them.
 pub const KINDS: [Kind; 8] = [TEXT, LOGO, DICT, NAMES, SYMBOLS, CJK, CJK_LG0, CJK_LG1];

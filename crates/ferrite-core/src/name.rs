@@ -17,28 +17,42 @@ pub fn map_name(c: u8) -> u8 {
     if name_char(c) { c } else { NAME_STAND_IN }
 }
 
-/// A CJK character or common CJK punctuation allowed in a UTF-8 channel or zone name.
-pub fn cjk_char(c: char) -> bool {
+/// A non-ASCII multilingual BMP LTR character allowed in a UTF-8 channel or zone name:
+/// Latin-1 Supplement, Latin Extended-A/B & Additional (Western/Central/Eastern European, Turkish, Vietnamese),
+/// Greek, Cyrillic (Russian, Ukrainian, Bulgarian, Serbian), Japanese Kana, Korean Hangul, and CJK.
+pub fn unicode_name_char(c: char) -> bool {
     matches!(
         c,
-        '\u{2014}'
-            | '\u{3000}'..='\u{303F}'
+        '\u{00A1}'..='\u{00AC}'
+            | '\u{00AE}'..='\u{024F}'
+            | '\u{0370}'..='\u{03FF}'
+            | '\u{0400}'..='\u{052F}'
+            | '\u{1E00}'..='\u{1EFF}'
+            | '\u{2014}'
+            | '\u{3000}'..='\u{30FF}'
+            | '\u{3130}'..='\u{318F}'
             | '\u{3400}'..='\u{4DBF}'
             | '\u{4E00}'..='\u{9FFF}'
+            | '\u{AC00}'..='\u{D7AF}'
             | '\u{F900}'..='\u{FAFF}'
             | '\u{FF01}'..='\u{FF5E}'
     )
 }
 
-/// Whether `c` may appear in a channel name: the ASCII name set (CHAN-31) or a CJK character.
-pub fn name_unicode(c: char) -> bool {
-    (c.is_ascii() && name_char(c as u8)) || cjk_char(c)
+/// Backwards-compatible alias for [`unicode_name_char`].
+pub fn cjk_char(c: char) -> bool {
+    unicode_name_char(c)
 }
 
-/// Whether `s` is a valid UTF-8 name for link/terminal input: printable ASCII (`0x20..0x7F`) or CJK characters.
+/// Whether `c` may appear in a channel name: the ASCII name set (CHAN-31) or a supported multilingual character.
+pub fn name_unicode(c: char) -> bool {
+    (c.is_ascii() && name_char(c as u8)) || unicode_name_char(c)
+}
+
+/// Whether `s` is a valid UTF-8 name for link/terminal input: printable ASCII (`0x20..0x7F`) or supported multilingual characters.
 pub fn valid_utf8_name(s: &[u8]) -> bool {
     let Ok(st) = core::str::from_utf8(s) else { return false };
-    st.chars().all(|c| (c.is_ascii() && (0x20..0x7F).contains(&(c as u8))) || cjk_char(c))
+    st.chars().all(|c| (c.is_ascii() && (0x20..0x7F).contains(&(c as u8))) || unicode_name_char(c))
 }
 
 /// Sanitizes `src` into fixed buffer `dst` (zero-padded), returning bytes written.
@@ -145,12 +159,21 @@ mod tests {
         // Mixed ASCII + CJK
         let n = sanitize_name("VHF北京1".as_bytes(), &mut buf);
         assert_eq!(&buf[..n], "VHF北京1".as_bytes());
-        // Non-CJK Latin-1 keeps CHAN-31 behaviour
+        // European, Cyrillic, Greek, Japanese, Korean names are preserved while disallowed ASCII maps to '-'
         let n = sanitize_name("Caf\u{e9} @ 5*".as_bytes(), &mut buf);
-        assert_eq!(&buf[..n], b"Caf-- - 5-");
+        assert_eq!(&buf[..n], "Caf\u{e9} - 5-".as_bytes());
+        for s in ["M\u{fc}nchen", "\u{0141}\u{f3}d\u{017a}", "\u{041c}\u{043e}\u{0441}\u{043a}\u{0432}\u{0430}", "\u{0391}\u{03b8}\u{03ae}\u{03bd}\u{03b1}", "\u{6771}\u{4eac}\u{30c6}\u{30b9}\u{30c8}", "\u{c11c}\u{c6b8}\u{c911}\u{acc4}"] {
+            let k = sanitize_name(s.as_bytes(), &mut buf);
+            assert_eq!(&buf[..k], s.as_bytes(), "{s}");
+            assert!(valid_utf8_name(s.as_bytes()), "{s}");
+        }
+        // Unsupported emoji still maps to '-' per byte
+        let n = sanitize_name("Hi \u{1F600}".as_bytes(), &mut buf);
+        assert_eq!(&buf[..n], b"Hi ----");
         assert!(valid_utf8_name("北京中继".as_bytes()));
         assert!(valid_utf8_name(b"Repeater 1"));
         assert!(!valid_utf8_name(b"\xC3bad"));
         assert!(!valid_utf8_name(b"a\x01b"));
+        assert!(!valid_utf8_name("Hi \u{1F600}".as_bytes()));
     }
 }

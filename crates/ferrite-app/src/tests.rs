@@ -1077,10 +1077,10 @@ fn chan_31_name_fonts_have_the_name_set() {
         }
     }
     assert!(n > 10);
-    // and a name typed or loaded with others in it maps them to '-'
+    // and a name typed or loaded with supported multilingual letters keeps them, while disallowed ASCII/emoji map to '-'
     let mut c = st.get((0..crate::chan::MAX_CHANNELS).find(|&i| st.get(i).is_some()).unwrap()).unwrap();
     c.set_name("Caf\u{e9} @ 5*".as_bytes());
-    assert_eq!(c.name(), b"Caf-- - 5-");
+    assert_eq!(c.name(), "Caf\u{e9} - 5-".as_bytes());
 }
 
 /// The string literals of a Rust source, escapes decoded; comments and char literals skipped.
