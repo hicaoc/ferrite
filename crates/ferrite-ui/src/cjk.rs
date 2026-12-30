@@ -35,9 +35,9 @@ static BODY_4: &[u8] = include_bytes!("../../../tools/cjk-font/cjk-lg3.bin");
 #[cfg(not(target_os = "none"))]
 static BODY_5: &[u8] = include_bytes!("../../../tools/cjk-font/cjk-lg4.bin");
 
-const LG1_CAP: u16 = ((part::CJK_LG1.slot.end - part::CJK_LG1.slot.start) as usize - part::HEADER) as u16 / GLYPH_BYTES as u16;
-const LG2_CAP: u16 = ((part::CJK_LG2.slot.end - part::CJK_LG2.slot.start) as usize - part::HEADER) as u16 / GLYPH_BYTES as u16;
-const LG3_CAP: u16 = ((part::CJK_LG3.slot.end - part::CJK_LG3.slot.start) as usize - part::HEADER) as u16 / GLYPH_BYTES as u16;
+const LG1_CAP: u16 = (((part::CJK_LG1.slot.end - part::CJK_LG1.slot.start) as usize - part::HEADER) / GLYPH_BYTES) as u16;
+const LG2_CAP: u16 = (((part::CJK_LG2.slot.end - part::CJK_LG2.slot.start) as usize - part::HEADER) / GLYPH_BYTES) as u16;
+const LG3_CAP: u16 = (((part::CJK_LG3.slot.end - part::CJK_LG3.slot.start) as usize - part::HEADER) / GLYPH_BYTES) as u16;
 
 fn part_ok(kind: &part::Kind) -> bool {
     (cfg!(not(target_os = "none")) && !part::has_reader()) || part::ok(kind)
@@ -410,6 +410,23 @@ mod tests {
         assert!(lookup_adv18('í' as u32).unwrap() < lookup_adv18('Ж' as u32).unwrap());
         assert!(!has('A' as u32));
         assert!(!has(0x1F600));
+        // Guard against u16 truncation on slot byte capacities (> 64 KB) and verify exact part routing across all 6 slots.
+        assert_eq!((LG1_CAP, LG2_CAP, LG3_CAP), (1213, 808, 505));
+        let (count, split0, split1) = header().unwrap();
+        let idx_su = find_in('苏' as u16, count).unwrap();
+        let idx_lai = find_in('赖' as u16, count).unwrap();
+        assert!(idx_su >= split1 && idx_su < split1 + LG1_CAP, "苏 must live in cjk-lg1");
+        assert!(idx_lai >= split1 + LG1_CAP && idx_lai < split1 + LG1_CAP + LG2_CAP, "赖 must live in cjk-lg2");
+        let mut b_su = [0u8; GLYPH_BYTES];
+        let mut b_lai = [0u8; GLYPH_BYTES];
+        assert!(read_glyph(count, split0, split1, idx_su, &mut b_su));
+        assert!(read_glyph(count, split0, split1, idx_lai, &mut b_lai));
+        assert_ne!(b_su, b_lai);
+        let off_su = (idx_su - split1) as usize * GLYPH_BYTES;
+        assert_eq!(&b_su[..], &BODY_2[off_su..off_su + GLYPH_BYTES], "苏 must match its exact glyph in cjk-lg1");
+        // Verify last glyph in cjk-lg4 reads cleanly
+        let mut b_last = [0u8; GLYPH_BYTES];
+        assert!(read_glyph(count, split0, split1, count - 1, &mut b_last));
     }
 
     #[test]
