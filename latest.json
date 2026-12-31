@@ -1,0 +1,23 @@
+{
+  "format": "ferrite-feed-1",
+  "ferrite": {
+    "version": "0.9.20",
+    "protocol": 2,
+    "file": "ferrite-0.9.20-bh4rpn.ffw",
+    "url": "https://raw.githubusercontent.com/hicaoc/ferrite/releases/ferrite-0.9.20-bh4rpn.ffw",
+    "sha256": "7079a15b77e7c7adef49cb4cfe579dbd83bbdd501237bb23fafb4e9f4ca4937a",
+    "models": [
+      "rt950"
+    ],
+    "notes": [
+      {
+        "version": "0.9.20",
+        "date": "2026-12-31",
+        "markdown": "### BH4RPN Mod (Unofficial, built from Ferrite 0.9.20)\n- Official UPD-35 7-language packs in one `.ffw` (`zh-CN`, `zh-TW`, `ja`, `de`, `fr`, `es`, `ru`) with instant on-radio toggle (`MENU 0 7 1 3`)\n- Universal 18x18 2-bit AA multilingual proportional font (5,176 base glyphs + per-language extra glyphs up to 7,325)\n- Wireless Bluetooth OTA firmware updates with sector resume and `.ota_ram` two-pass verifier\n- Based on upstream Ferrite v0.9.20 (Dual scan, custom Boot picture BOOT-20)"
+      }
+    ]
+  },
+  "console": {
+    "version": "0.9.20"
+  }
+}
