@@ -25,8 +25,6 @@ pub const SMALL_PX: i32 = 12;
 #[cfg(not(target_os = "none"))]
 static BODY_0: &[u8] = include_bytes!("../../../tools/cjk-font/cjk-font.bin");
 #[cfg(not(target_os = "none"))]
-static BODY_1: &[u8] = include_bytes!("../../../tools/cjk-font/cjk-lg0.bin");
-#[cfg(not(target_os = "none"))]
 static BODY_2: &[u8] = include_bytes!("../../../tools/cjk-font/cjk-lg1.bin");
 #[cfg(not(target_os = "none"))]
 static BODY_3: &[u8] = include_bytes!("../../../tools/cjk-font/cjk-lg2.bin");
@@ -59,16 +57,6 @@ fn read0(off: u32, buf: &mut [u8]) -> bool {
         &part::CJK,
         #[cfg(not(target_os = "none"))]
         BODY_0,
-        off,
-        buf,
-    )
-}
-
-fn read1(off: u32, buf: &mut [u8]) -> bool {
-    read_part(
-        &part::CJK_LG0,
-        #[cfg(not(target_os = "none"))]
-        BODY_1,
         off,
         buf,
     )
@@ -244,31 +232,37 @@ fn read_adv18(count: u16, idx: u16) -> u8 {
     nibble + 4
 }
 
-/// Looks up `c` and returns its native 18 px advance width (`4..=19`) if readable from the mounted SPI parts.
+/// Looks up `c` and returns its native 18 px advance width (`4..=19`) if readable from the mounted SPI parts
+/// (or from an installed UPD-35 `FLNG` language pack's extra glyph table).
 #[inline(never)]
 pub fn lookup_adv18(c: u32) -> Option<u8> {
     if !(0x0080..=0xFFFF).contains(&c) {
         return None;
     }
-    let (count, split0, split1) = header()?;
-    let idx = find_in(c as u16, count)?;
-    let split2 = split1.saturating_add(LG1_CAP);
-    let split3 = split2.saturating_add(LG2_CAP);
-    let split4 = split3.saturating_add(LG3_CAP);
-    let ok = if idx < split0 {
-        true
-    } else if idx < split1 {
-        part_ok(&part::CJK_LG0)
-    } else if idx < split2 {
-        part_ok(&part::CJK_LG1)
-    } else if idx < split3 {
-        part_ok(&part::CJK_LG2)
-    } else if idx < split4 {
-        part_ok(&part::CJK_LG3)
-    } else {
-        part_ok(&part::CJK_LG4)
-    };
-    ok.then(|| read_adv18(count, idx))
+    if let Some((count, split0, split1)) = header() {
+        if let Some(idx) = find_in(c as u16, count) {
+            let split2 = split1.saturating_add(LG1_CAP);
+            let split3 = split2.saturating_add(LG2_CAP);
+            let split4 = split3.saturating_add(LG3_CAP);
+            let ok = if idx < split0 {
+                true
+            } else if idx < split1 {
+                false
+            } else if idx < split2 {
+                part_ok(&part::CJK_LG1)
+            } else if idx < split3 {
+                part_ok(&part::CJK_LG2)
+            } else if idx < split4 {
+                part_ok(&part::CJK_LG3)
+            } else {
+                part_ok(&part::CJK_LG4)
+            };
+            if ok {
+                return Some(read_adv18(count, idx));
+            }
+        }
+    }
+    crate::lang::glyph_lookup_adv18(c as u16)
 }
 
 /// Whether `c` has a readable glyph in the mounted multilingual SPI parts.
@@ -286,7 +280,7 @@ fn read_glyph(count: u16, split0: u16, split1: u16, idx: u16, out: &mut [u8; GLY
         let off0 = HEADER as u32 + count as u32 * 2 + adv_len;
         read0(off0 + idx as u32 * GLYPH_BYTES as u32, out)
     } else if idx < split1 {
-        read1((idx - split0) as u32 * GLYPH_BYTES as u32, out)
+        false
     } else if idx < split2 {
         read2((idx - split1) as u32 * GLYPH_BYTES as u32, out)
     } else if idx < split3 {
@@ -350,17 +344,24 @@ impl Cache {
                 return Some((self.advs[i], &self.bits[i]));
             }
         }
-        let idx = find_in(code, self.count)?;
         let slot = if used < Self::SLOTS {
-            self.n += 1;
             used
         } else {
             Self::SLOTS - 1
         };
-        if !read_glyph(self.count, self.split0, self.split1, idx, &mut self.bits[slot]) {
+        let adv18 = if let Some(idx) = (self.count > 0).then(|| find_in(code, self.count)).flatten() {
+            if !read_glyph(self.count, self.split0, self.split1, idx, &mut self.bits[slot]) {
+                return None;
+            }
+            read_adv18(self.count, idx)
+        } else if let Some(a) = crate::lang::glyph_read(code, &mut self.bits[slot]) {
+            a
+        } else {
             return None;
+        };
+        if used < Self::SLOTS {
+            self.n += 1;
         }
-        let adv18 = read_adv18(self.count, idx);
         self.codes[slot] = code;
         self.advs[slot] = adv18;
         Some((adv18, &self.bits[slot]))
@@ -410,20 +411,21 @@ mod tests {
         assert!(lookup_adv18('í' as u32).unwrap() < lookup_adv18('Ж' as u32).unwrap());
         assert!(!has('A' as u32));
         assert!(!has(0x1F600));
-        // Guard against u16 truncation on slot byte capacities (> 64 KB) and verify exact part routing across all 6 slots.
+        // Guard against u16 truncation on slot byte capacities (> 64 KB) and verify exact part routing across all 5 slots.
         assert_eq!((LG1_CAP, LG2_CAP, LG3_CAP), (1213, 808, 505));
         let (count, split0, split1) = header().unwrap();
+        assert_eq!(split0, split1, "LANGUAGES slot must stay free for UPD-35 FLNG");
         let idx_su = find_in('苏' as u16, count).unwrap();
         let idx_lai = find_in('赖' as u16, count).unwrap();
-        assert!(idx_su >= split1 && idx_su < split1 + LG1_CAP, "苏 must live in cjk-lg1");
-        assert!(idx_lai >= split1 + LG1_CAP && idx_lai < split1 + LG1_CAP + LG2_CAP, "赖 must live in cjk-lg2");
         let mut b_su = [0u8; GLYPH_BYTES];
         let mut b_lai = [0u8; GLYPH_BYTES];
         assert!(read_glyph(count, split0, split1, idx_su, &mut b_su));
         assert!(read_glyph(count, split0, split1, idx_lai, &mut b_lai));
         assert_ne!(b_su, b_lai);
-        let off_su = (idx_su - split1) as usize * GLYPH_BYTES;
-        assert_eq!(&b_su[..], &BODY_2[off_su..off_su + GLYPH_BYTES], "苏 must match its exact glyph in cjk-lg1");
+        // Verify a glyph in cjk-lg1 matches BODY_2 directly
+        let mut b_lg1 = [0u8; GLYPH_BYTES];
+        assert!(read_glyph(count, split0, split1, split1, &mut b_lg1));
+        assert_eq!(&b_lg1[..], &BODY_2[..GLYPH_BYTES], "first glyph in cjk-lg1 must match BODY_2");
         // Verify last glyph in cjk-lg4 reads cleanly
         let mut b_last = [0u8; GLYPH_BYTES];
         assert!(read_glyph(count, split0, split1, count - 1, &mut b_last));

@@ -44,14 +44,12 @@ from PIL import Image, ImageDraw, ImageFont
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
 DEFAULT_OUT = os.path.join(HERE, "cjk-font.bin")
-DEFAULT_LG0 = os.path.join(HERE, "cjk-lg0.bin")
 DEFAULT_LG1 = os.path.join(HERE, "cjk-lg1.bin")
 DEFAULT_LG2 = os.path.join(HERE, "cjk-lg2.bin")
 DEFAULT_LG3 = os.path.join(HERE, "cjk-lg3.bin")
 DEFAULT_LG4 = os.path.join(HERE, "cjk-lg4.bin")
 
 SLOT0_MAX_BODY = 192 * 1024 - 32  # 192 KB FONTS slot minus 32-byte part header
-SLOT1_MAX_BODY = 192 * 1024 - 32  # 192 KB LANGUAGES slot
 SLOT2_MAX_BODY = 96 * 1024 - 32   # 96 KB FREE slot (0x0C8000..0x0E0000)
 SLOT3_MAX_BODY = 64 * 1024 - 32   # 64 KB MAILBOX slot (0x0A0000..0x0B0000)
 SLOT4_MAX_BODY = 40 * 1024 - 32   # 40 KB SCREENS tail after BOOT_PICTURE (0x276000..0x280000)
@@ -59,7 +57,6 @@ SLOT5_MAX_BODY = 32 * 1024 - 32   # 32 KB SCREENS gap between LOGO and BOOT_PICT
 
 PX = 18
 GLYPH_BYTES = (PX * PX * 2 + 7) // 8  # 81 bytes
-PER_LG0_SLOT = SLOT1_MAX_BODY // GLYPH_BYTES  # 2426 glyphs
 PER_LG1_SLOT = SLOT2_MAX_BODY // GLYPH_BYTES  # 1213 glyphs
 PER_LG2_SLOT = SLOT3_MAX_BODY // GLYPH_BYTES  # 808 glyphs
 PER_LG3_SLOT = SLOT4_MAX_BODY // GLYPH_BYTES  # 505 glyphs
@@ -68,17 +65,19 @@ PER_LG4_SLOT = SLOT5_MAX_BODY // GLYPH_BYTES  # 404 glyphs
 # Common CJK punctuation/symbols
 CJK_PUNCT = "\u2014\u3001\u3002\u300a\u300b\u3010\u3011\uff01\uff08\uff09\uff0c\uff1a\uff1b\uff1f"
 
-# Common GBK / place-name / surname / Traditional ham-radio characters outside GB2312
+# Common GBK / place-name / surname / Traditional & Japanese ham-radio characters outside GB2312 Level 1
 EXTRA_CJK = (
     "喆镕琪琦珺璟赟淼犇垚焱堃昇旻昱晗晞炜烨炫煜煊祺祯禧翊翀翰翱茗茜萱蓉蕙薇蕾薰"
     "岑峤峄峒峋峥峻崎崖崚崛嵘峯邨陂坂寮濠埔坪塘坝湾港澳沪浙粤闽赣湘鄂皖苏鲁冀豫晋陕甘青宁新藏桂琼渝"
-    "祎玮珏珮瑜瑾瑶璇璐璟瑛琳琅琥珀璀璨"
-    "昊晟睿轩宸宇航泽楷熙涵汐沐泽霖澄澈"
-    "囧槑玊巭孬嫑夯"
+    "闵莞佘衢鑫祎玮珏珮瑜瑾瑶璇璐璟瑛琳琅琥珀璀璨"
+    "昊晟睿轩宸宇航泽楷熙涵汐沐泽霖澄澈囧槑玊巭孬嫑夯"
     "臺灣香港澳門廣東臺北臺中臺南高雄桃園新竹基隆花蓮屏東宜蘭嘉義彰化苗栗南投雲林"
     "無線電中繼臺業餘應急救援頻道頻率測試區域號碼站車機網聯通訊華國龍鳳門陽陰開關點線縣鎮鄉"
     "橋樓園場館院廠礦壩嶺峰峽灘湖河江海溪泉溝營寨堡驛郵警醫學鐵航頭總隊分隊團會社協"
     "雙單頻段手臺車臺基地氣象衛星信標通話呼叫監聽掃描亞音數字模擬高功率低功率"
+    "設定韌體藍牙即時畫面寫頻線檔案訊息聯絡人儲存載入預設搜尋日誌硬體軟體網路資訊記憶體螢幕視窗圖示"
+    "選單選項支援重新整理升級擷取自訂僅後裡啟閉語種切換鍵盤鎖定靜噪調諧步進發射接收偏移功率壓縮"
+    "日本語表示音量明るさ充電電池時計時刻設定履歴削除編集保存読込書込接続切断待機受信送信探索"
 )
 
 # Vietnamese core Latin Extended-B letters (Đ/đ are already in Latin Extended-A)
@@ -146,10 +145,10 @@ def kana_chars():
     return chars
 
 
-def cjk_chars():
-    """All 6,763 GB2312 (Level 1 + Level 2) Hanzi + punctuation + common GBK/Traditional extras."""
-    chars = set(CJK_PUNCT) | set(EXTRA_CJK)
-    for b1 in range(0xB0, 0xF8):
+def gb2312_level1_chars():
+    """All 3,755 GB2312 Level 1 Hanzi (zones 16-55, 0xB0A1..0xD7F9)."""
+    chars = []
+    for b1 in range(0xB0, 0xD8):
         for b2 in range(0xA1, 0xFF):
             if b1 == 0xD7 and b2 >= 0xFA:
                 continue
@@ -158,7 +157,32 @@ def cjk_chars():
             except UnicodeDecodeError:
                 continue
             if len(ch) == 1 and 0x0080 <= ord(ch) <= 0xFFFF:
-                chars.add(ch)
+                chars.append(ch)
+    return chars
+
+
+def gb2312_level2_chars():
+    """All 3,008 GB2312 Level 2 Hanzi (zones 56-87, 0xD8A1..0xF7FE)."""
+    chars = []
+    for b1 in range(0xD8, 0xF8):
+        for b2 in range(0xA1, 0xFF):
+            try:
+                ch = bytes([b1, b2]).decode("gb2312")
+            except UnicodeDecodeError:
+                continue
+            if len(ch) == 1 and 0x0080 <= ord(ch) <= 0xFFFF:
+                chars.append(ch)
+    return chars
+
+
+def base_chars(max_glyphs=5180):
+    """Base universal multilingual set fitting in 5 slots outside LANGUAGES (424 KB):
+    100% Latin-1/Ext-A/Viet + Greek + Cyrillic + Kana + GB2312 Level 1 + curated GBK/Trad/Kanji + top Level 2."""
+    chars = european_chars() | greek_and_cyrillic_chars() | kana_chars() | set(CJK_PUNCT) | set(EXTRA_CJK) | set(gb2312_level1_chars())
+    for ch in gb2312_level2_chars():
+        if len(chars) >= max_glyphs:
+            break
+        chars.add(ch)
     return chars
 
 
@@ -238,7 +262,7 @@ def main():
     base_cjk = min(cjk_asc - 1, PX - 2)
     base_lat = PX - 4  # leaves 3 px below baseline for descenders (ç, ğ, ş, р, у, μ) and room above for accents (É, Ё, Ǘ)
 
-    chars_set = european_chars() | greek_and_cyrillic_chars() | kana_chars() | cjk_chars()
+    chars_set = base_chars()
     notdef_cache = {}
 
     entries = []
@@ -263,11 +287,12 @@ def main():
     adv_bytes_len = (count + 1) // 2
     off0 = 16 + count * 2 + adv_bytes_len
     cap0 = (SLOT0_MAX_BODY - off0) // GLYPH_BYTES
-    max_total = cap0 + PER_LG0_SLOT + PER_LG1_SLOT + PER_LG2_SLOT + PER_LG3_SLOT + PER_LG4_SLOT
-    assert count <= max_total, f"{count} glyphs exceed {max_total} capacity across 6 parts"
+    max_total = cap0 + PER_LG1_SLOT + PER_LG2_SLOT + PER_LG3_SLOT + PER_LG4_SLOT
+    assert count <= max_total, f"{count} glyphs exceed {max_total} capacity across 5 parts outside LANGUAGES"
 
     split0 = min(count, cap0)
-    split1 = min(count, split0 + PER_LG0_SLOT)
+    # split1 == split0 (no CJK_LG0 in LANGUAGES; LANGUAGES 0x210000..0x240000 is reserved for UPD-35 FLNG packs)
+    split1 = split0
     split2 = min(count, split1 + PER_LG1_SLOT)
     split3 = min(count, split2 + PER_LG2_SLOT)
     split4 = min(count, split3 + PER_LG3_SLOT)
@@ -284,7 +309,6 @@ def main():
 
     glyphs = [blob for _, _, blob in entries]
     sm_data = header + codes + bytes(adv_table) + b"".join(glyphs[:split0])
-    lg0_data = b"".join(glyphs[split0:split1])
     lg1_data = b"".join(glyphs[split1:split2])
     lg2_data = b"".join(glyphs[split2:split3])
     lg3_data = b"".join(glyphs[split3:split4])
@@ -292,7 +316,6 @@ def main():
 
     parts_out = [
         (DEFAULT_OUT, sm_data, SLOT0_MAX_BODY, f"0..{split0}"),
-        (DEFAULT_LG0, lg0_data, SLOT1_MAX_BODY, f"{split0}..{split1}"),
         (DEFAULT_LG1, lg1_data, SLOT2_MAX_BODY, f"{split1}..{split2}"),
         (DEFAULT_LG2, lg2_data, SLOT3_MAX_BODY, f"{split2}..{split3}"),
         (DEFAULT_LG3, lg3_data, SLOT4_MAX_BODY, f"{split3}..{split4}"),

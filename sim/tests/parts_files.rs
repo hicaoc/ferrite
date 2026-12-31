@@ -64,7 +64,7 @@ fn parts_from_files_are_used_and_checked() {
     // (the RM-08's help: one line under the rows, its first words; the manual has the rest)
     r.menu("0").expect_wrapped(if ferrite_ui::fonts::LARGE { "Watch, resume" } else { "Watch, resume, priority, ranges, skips." });
     r.menu("0 1").expect_wrapped(if ferrite_ui::fonts::LARGE { "Which slots are" } else { "Which slots are heard besides the active one." });
-    r.menu("0 9").type_("8").press(ferrite_core::keys::Key::Left).expect_text("11 of 11");
+    r.menu("0 9").type_("8").press(ferrite_core::keys::Key::Left).expect_text("10 of 10");
     // The terminal: the command line, and `help` from the text pack.
     r.sim.term_feed(b"\r");
     r.wait(400);

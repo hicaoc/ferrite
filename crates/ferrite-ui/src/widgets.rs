@@ -108,6 +108,9 @@ pub fn start_of<'a>(s: &'a [u8], f: &Font4, w: i32) -> &'a [u8] {
     if text4_width(s, f) <= w {
         return s;
     }
+    if crate::lang::is_translated(s) {
+        return s;
+    }
     let mut end = 0;
     for i in 1..=s.len() {
         if i == s.len() || s[i] & 0xC0 != 0x80 {
@@ -230,6 +233,8 @@ fn field_at(lcd: &mut dyn Panel, x: i32, w: i32, y0: i32, y1: i32, baseline: i32
     // in UI_15B, narrower, and the box past it kept the end of a longer name
     let (f, fg, bg) = (crate::names::usable(st.f), st.fg, st.bg);
     clip_site!();
+    let mut tr = [0u8; 64];
+    let s = crate::lang::translate(s, &mut tr);
     let s = cut(s, f, w);
     let tw = text4_width(s, f);
     let tx = match st.align {

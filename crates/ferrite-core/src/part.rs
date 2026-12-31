@@ -17,7 +17,7 @@
 //! a host build (tests, the simulators by default) uses the parts built into it, so goldens keep the full text.
 
 use core::ops::Range;
-use core::sync::atomic::{AtomicU16, AtomicU32, AtomicUsize, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicUsize, Ordering::Relaxed};
 
 /// The header's size.
 pub const HEADER: usize = 32;
@@ -49,23 +49,26 @@ pub const NAMES: Kind = Kind { magic: *b"FNMF", file: "names.bin", slot: crate::
 /// APRS-3.3 (ferrite#593): the APRS symbols' icons (tools/aprs-symbols: our own set), the next 32 KB of the fonts
 /// region (0x288000): a header ("APSY", 16 B) and 188 icons of 16x16 4-bit grey, the primary table then the alternate.
 pub const SYMBOLS: Kind = Kind { magic: *b"FSYM", file: "aprs-symbols.bin", slot: crate::layout::FONTS.start + 0x8000..crate::layout::FONTS.start + 0x10000 };
-/// Universal multilingual 18x18 2-bit AA proportional bitmap font (~7,443 glyphs: Latin-1/Ext-A/Viet, Greek,
-/// Cyrillic, Japanese Kana, full GB2312 + GBK/Traditional CJK), placed strictly outside `BOOT_PICTURE`:
+/// Universal multilingual 18x18 2-bit AA proportional bitmap font (~5,200 base glyphs: Latin-1/Ext-A/Viet, Greek,
+/// Cyrillic, Japanese Kana, full GB2312 Level 1 + curated GBK/Traditional/Kanji extras), placed strictly outside
+/// both `BOOT_PICTURE` and `LANGUAGES` (leaving `LANGUAGES` 100% free for official UPD-35 `FLNG` language packs):
 /// - `CJK` (`cjk.bin`, 192 KB in `FONTS`): header + sorted code table + packed advance table + glyphs 0..split0.
-/// - `CJK_LG0` (`cjk-lg0.bin`, 192 KB in `LANGUAGES`): glyphs split0..split1.
 /// - `CJK_LG1` (`cjk-lg1.bin`, 96 KB in `FREE`): next 1,213 glyphs.
 /// - `CJK_LG2` (`cjk-lg2.bin`, 64 KB in `MAILBOX`): next 808 glyphs.
 /// - `CJK_LG3` (`cjk-lg3.bin`, 40 KB in `SCREENS` after `BOOT_PICTURE`): next 505 glyphs.
 /// - `CJK_LG4` (`cjk-lg4.bin`, 32 KB in `SCREENS` between `LOGO` and `BOOT_PICTURE`): remaining glyphs.
 pub const CJK: Kind = Kind { magic: *b"FCJK", file: "cjk.bin", slot: crate::layout::FONTS.start + 0x1_0000..crate::layout::FONTS.end };
-pub const CJK_LG0: Kind = Kind { magic: *b"FCJ0", file: "cjk-lg0.bin", slot: crate::layout::LANGUAGES };
 pub const CJK_LG1: Kind = Kind { magic: *b"FCJ1", file: "cjk-lg1.bin", slot: crate::layout::FREE };
 pub const CJK_LG2: Kind = Kind { magic: *b"FCJ2", file: "cjk-lg2.bin", slot: crate::layout::MAILBOX };
 pub const CJK_LG3: Kind = Kind { magic: *b"FCJ3", file: "cjk-lg3.bin", slot: crate::layout::BOOT_PICTURE.end..crate::layout::SCREENS.end };
 pub const CJK_LG4: Kind = Kind { magic: *b"FCJ4", file: "cjk-lg4.bin", slot: crate::layout::SCREENS.start + 0x8000..crate::layout::BOOT_PICTURE.start };
 
-/// Every kind, in the order [`mount`]'s bits and the `.ffw`'s parts list them.
-pub const KINDS: [Kind; 11] = [TEXT, LOGO, DICT, NAMES, SYMBOLS, CJK, CJK_LG0, CJK_LG1, CJK_LG2, CJK_LG3, CJK_LG4];
+/// Optional official UPD-35 language pack (`FLNG` in `LANGUAGES`, 192 KB at 0x210000): holds one installed UI
+/// translation pack beside built-in English, plus optional extra 18x18 2-bit glyphs for that script.
+pub const LANG: Kind = Kind { magic: *b"FLNG", file: "lang.bin", slot: crate::layout::LANGUAGES };
+
+/// Every required kind, in the order [`mount`]'s bits and the `.ffw`'s parts list them.
+pub const KINDS: [Kind; 10] = [TEXT, LOGO, DICT, NAMES, SYMBOLS, CJK, CJK_LG1, CJK_LG2, CJK_LG3, CJK_LG4];
 
 /// A part's header for `body`, as the packer writes it (`build`: the firmware's build ID, at most 16 bytes).
 pub fn header(kind: &Kind, build: &str, body: &[u8]) -> [u8; HEADER] {
@@ -112,10 +115,22 @@ static READER: AtomicUsize = AtomicUsize::new(0);
 /// Which kinds [`mount`] found good (bit i: `KINDS[i]`), and their body lengths.
 static OK: AtomicU16 = AtomicU16::new(0);
 static LEN: [AtomicU32; KINDS.len()] = [const { AtomicU32::new(0) }; KINDS.len()];
+/// Optional UPD-35 language pack mounted in [`LANG`].
+static LANG_OK: AtomicBool = AtomicBool::new(false);
+static LANG_LEN: AtomicU32 = AtomicU32::new(0);
 
 /// Sets the reader (the firmware: its store's raw read; the simulator: its part files). Call [`mount`] after.
 pub fn set_reader(f: ReadFn) {
     READER.store(f as usize, Relaxed);
+}
+
+/// Clears the reader (host test cleanup only).
+#[cfg(not(target_os = "none"))]
+pub fn clear_reader() {
+    READER.store(0, Relaxed);
+    OK.store(0, Relaxed);
+    LANG_OK.store(false, Relaxed);
+    LANG_LEN.store(0, Relaxed);
 }
 
 /// Whether a reader was set (a host build without one uses its built-in parts).
@@ -164,7 +179,26 @@ pub fn mount() -> u16 {
         ok |= ((len != 0) as u16) << i;
     }
     OK.store(ok, Relaxed);
+    let lang_len = check(&LANG, crate::BUILD, &mut read).unwrap_or(0);
+    LANG_LEN.store(lang_len, Relaxed);
+    LANG_OK.store(lang_len != 0, Relaxed);
     ok
+}
+
+/// Whether an optional UPD-35 language pack (`FLNG` in `LANGUAGES`) is mounted for this build.
+pub fn lang_ok() -> bool {
+    LANG_OK.load(Relaxed)
+}
+
+/// Mounted language pack body length in bytes (0 if none mounted).
+pub fn lang_len() -> u32 {
+    if lang_ok() { LANG_LEN.load(Relaxed) } else { 0 }
+}
+
+/// Reads bytes at `off` from the mounted UPD-35 language pack body.
+pub fn read_lang_body(off: u32, buf: &mut [u8]) -> bool {
+    let end = off as u64 + buf.len() as u64;
+    lang_ok() && end <= lang_len() as u64 && read(LANG.slot.start + HEADER as u32 + off, buf)
 }
 
 fn index(kind: &Kind) -> usize {
@@ -256,10 +290,17 @@ mod tests {
                 "{} overlaps BOOT_PICTURE",
                 k.file
             );
+            assert!(
+                k.slot.end <= crate::layout::LANGUAGES.start || k.slot.start >= crate::layout::LANGUAGES.end,
+                "{} overlaps LANGUAGES",
+                k.file
+            );
             for o in &KINDS[i + 1..] {
                 assert!(k.slot.end <= o.slot.start || o.slot.end <= k.slot.start, "{} overlaps {}", k.file, o.file);
             }
         }
+        assert!(LANG.slot == crate::layout::LANGUAGES);
+        assert!(crate::layout::writable(LANG.slot.start, LANG.slot.len() as u32));
         assert!(TEXT.slot == crate::layout::TEXT_PACK);
         const { assert!(LOGO.slot.end <= crate::layout::SCREENS.end) };
         // The old terminal pages' slot: an older .ffw still writes its part there (UPD-21), so it stays writable.

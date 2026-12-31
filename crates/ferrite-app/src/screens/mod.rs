@@ -638,10 +638,15 @@ impl App {
     }
 
     fn render_all(&mut self, lcd: &mut impl Panel, live: &LiveAll, dev: &Device, store: &impl ChannelStore) {
-        if ferrite_ui::theme::get() != self.set.theme || ferrite_ui::theme::color() != self.set.theme_color {
-            // 0 7 1 1 or 0 7 1 2 changed (or the settings were loaded): everything again, in the new colours.
+        let lang_on = self.set.lang_pack_enabled();
+        if ferrite_ui::theme::get() != self.set.theme
+            || ferrite_ui::theme::color() != self.set.theme_color
+            || ferrite_ui::lang::enabled() != lang_on
+        {
+            // 0 7 1 1, 0 7 1 2 or 0 7 1 3 changed (or the settings were loaded): redraw whole in new style/language.
             ferrite_ui::theme::set(self.set.theme);
             ferrite_ui::theme::set_color(self.set.theme_color);
+            ferrite_ui::lang::set_enabled(lang_on);
             self.drawn.screen = None;
             self.drawn.sbar = None;
         }

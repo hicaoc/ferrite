@@ -117,6 +117,8 @@ fn nib(bits: &[u8], k: usize) -> u8 {
 }
 
 pub fn text4_width(s: &[u8], f: &Font4) -> i32 {
+    let mut tr = [0u8; 64];
+    let s = crate::lang::translate(s, &mut tr);
     let mut w = 0;
     for c in Chars(s) {
         if let Some(g) = f.glyph(c).filter(|g| g.adv() != 0) {
@@ -133,6 +135,8 @@ pub fn text4_width(s: &[u8], f: &Font4) -> i32 {
 /// Where the drawn pixels of s start and end, from the pen position: centring on these puts the ink in the
 /// middle, where centring on advances leaves a label a pixel or two off (DISP-19).
 pub fn text4_ink(s: &[u8], f: &Font4) -> Option<(i32, i32)> {
+    let mut tr = [0u8; 64];
+    let s = crate::lang::translate(s, &mut tr);
     let (mut pen, mut ink) = (0, None::<(i32, i32)>);
     for c in Chars(s) {
         if let Some(g) = f.glyph(c).filter(|g| g.adv() != 0) {
@@ -497,6 +501,8 @@ pub trait Gfx: Panel {
     #[doc(hidden)]
     #[cfg_attr(feature = "clipcheck", track_caller)]
     fn text4_rows_at(&mut self, x: i32, baseline: i32, s: &[u8], f: &'static Font4, fg: u16, bg: u16, y0: i32, y1: i32, at: &mut RleAt) -> i32 {
+        let mut tr = [0u8; 64];
+        let s = crate::lang::translate(s, &mut tr);
         let f = crate::names::usable(f); // UPD-31: a name font without its SPI part draws in UI_15B
         let w = text4_width(s, f);
         #[cfg(feature = "clipcheck")]

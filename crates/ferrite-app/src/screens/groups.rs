@@ -328,10 +328,11 @@ pub(crate) const SUBS: [((u8, u8), Items); 24 + cfg!(feature = "bt-audio") as us
         "Decode log|Off|", txtc!("Logs packets that failed to decode, with a likely sender."),
         "Auto reply|Off|", txtc!("Replies while you're away. OK opens it: who, when and what.", rm08 = "Replies while you're away. Push opens it: who, when and what."),
     )),
-    // DISP-18.2: the Colour theme's colour beside the theme
+    // DISP-18.2: the Colour theme's colour beside the theme; UPD-35: Language toggle (0 7 1 3)
     ((7, 1), items!(
         "Theme|Dark|", txtc!("Dark, daylight, night red, cyberpunk or colour."),
         "Colour|Phosphor|", txtc!("The Colour theme's colour: Phosphor green, Amber, Ice, Neon and six more."),
+        "Language|English|", txtc!("Switch between English and the installed language pack."),
     )),
     ((7, 3), items!(
         "S-meter|Bars|", txtc!("Bars or dBm."),
@@ -535,6 +536,7 @@ pub(crate) fn kiss_note(app: &App, p: &[u8]) -> Option<crate::text::Txt> {
 pub(crate) fn greyed_on_menu(app: &App, p: &[u8]) -> Option<&'static str> {
     match p {
         [7, 1, 2] if app.set.theme != ferrite_ui::theme::COLOR => Some("Colour theme only"),
+        [7, 1, 3] if !ferrite_ui::lang::installed() => Some("No language pack"),
         // DISP-16 on the RM-08: the light is full or off (its PWM is heard in the receiver); the setting is kept for
         // dumps and Console, the hardware ignores it (`hal::backlight::set`)
         [7, 4, 2] if ferrite_core::model::NO_DIMMING => Some("full only"),
@@ -1365,6 +1367,20 @@ pub(crate) fn wired(app: &App, dev: &Device, p: &[u8], b: &mut Buf<24>) -> Optio
         [3, 1] => return wired(app, dev, &[3, 1, 1], b),
         [4, 5] => return wired(app, dev, &[4, 5, 1], b),
         [7, 1] => return wired(app, dev, &[7, 1, 1], b), // DISP-18.2: the row shows the theme
+        [7, 1, 3] => {
+            if app.set.lang_pack_enabled() {
+                if let Some(name) = ferrite_ui::lang::pack_name() {
+                    b.set(name.as_bytes());
+                    true
+                } else {
+                    b.set(b"English");
+                    false
+                }
+            } else {
+                b.set(b"English");
+                false
+            }
+        }
         [7, 3] => return wired(app, dev, &[7, 3, 1], b),
         [7, 5] => return wired(app, dev, &[7, 5, 1], b),
         [8, 5] => return wired(app, dev, &[8, 5, 3], b), // Dialer and Memories have no value: the speed
@@ -1515,6 +1531,14 @@ pub(crate) fn change(app: &mut App, p: &[u8], d: i32) -> bool {
             }
             s.theme = cycle(s.theme, d, THEMES.len());
             app.day_theme &= !super::qmenu::DAY_STEP; // a theme picked here is the one in use, not PTT B's step
+        }
+        [7, 1, 3] => {
+            if ferrite_ui::lang::installed() {
+                let on = !s.lang_pack_enabled();
+                s.set_lang_pack_enabled(on);
+            } else {
+                return false;
+            }
         }
         [9, 4] => {
             // In the lists' order (Canada first, then by name): the stored values stay as they were.

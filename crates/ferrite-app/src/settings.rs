@@ -136,6 +136,9 @@ pub const AIR_833: [&str; 2] = ["ICAO name", "Frequency"];
 pub const DRIVE_VIEWS: ferrite_core::strtab::List = ferrite_core::strtab::List("Auto\0Always\0Never\0");
 /// [`DRIVE_VIEWS`]' byte in [`Settings::spare_tokens`] (the Bluetooth group's take the first 27, `z_bluetooth`).
 pub const DRIVE_BYTE: usize = 29;
+/// Official UPD-35 language toggle (`MENU 0 7 1 3`) in [`Settings::spare_tokens`]: 0 = use installed `FLNG` pack
+/// when present (else English), 1 = force built-in English. Keeps the v0.9.20 settings record length unchanged.
+pub const LANG_BYTE: usize = 28;
 
 impl Settings {
     /// 0 7 3 6's choice ([`DRIVE_VIEWS`]); a damaged byte reads Auto.
@@ -146,6 +149,16 @@ impl Settings {
 
     pub fn set_drive(&mut self, v: u8) {
         self.spare_tokens[DRIVE_BYTE] = v;
+    }
+
+    /// 0 7 1 3: whether the installed UPD-35 `FLNG` language pack is enabled (default true; falls back to English
+    /// when no pack is installed).
+    pub fn lang_pack_enabled(&self) -> bool {
+        self.spare_tokens[LANG_BYTE] == 0
+    }
+
+    pub fn set_lang_pack_enabled(&mut self, on: bool) {
+        self.spare_tokens[LANG_BYTE] = u8::from(!on);
     }
 }
 /// The cable port (0 9 2 3, TERM-2): auto picks from the first bytes; the others force one.

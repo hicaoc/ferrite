@@ -86,10 +86,15 @@ pub fn present() -> bool {
     (cfg!(not(target_os = "none")) && !part::has_reader()) || part::ok(&part::TEXT)
 }
 
-/// Reads a text (empty when the pack is missing).
+/// Reads a text (translated from mounted FLNG language pack when active, else English pack; empty when missing).
 #[inline(never)]
 pub fn load(t: Txt) -> Text {
     let mut out = Text::EMPTY;
+    let n = ferrite_ui::lang::load_txt(t.0, &mut out.b);
+    if n > 0 {
+        out.n = n as u8;
+        return out;
+    }
     let mut e = [0u8; 4];
     if read(4 + 4 * t.0 as u32, &mut e) {
         let v = u32::from_le_bytes(e);
