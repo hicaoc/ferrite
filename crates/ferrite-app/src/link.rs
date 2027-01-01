@@ -658,7 +658,7 @@ impl Session {
             }
             msg::CLOCK => clock(app, p, &mut o), // LINK-65
             // BOOT-20.5: a boot picture is over the cable only, with the reason; other writable SPI parts
-            // are allowed on Bluetooth too (past AUTH above) so wireless OTA can update changed SPI parts.
+            // (including SSTV send slots and OTA/language parts) are allowed on Bluetooth too (past AUTH above).
             msg::DATA_WRITE
                 if self.by != crate::remote::BY_CABLE
                     && p.get(1..5).is_some_and(|a| ferrite_core::layout::in_boot_picture(u32::from_le_bytes([a[0], a[1], a[2], a[3]]), 1)) =>

@@ -5,7 +5,7 @@
 
 ## 本分支新增特性 / What's Added in `bh4rpn`
 
-基于上游 Ferrite `v0.9.20`，额外提供：
+基于上游 Ferrite `v0.9.21`，额外提供：
 
 - **8 语言电台界面与通用字库（`UPD-35`）**：单一固件包内含英语 + 7 种语言包（简体中文 `zh-CN`、繁體中文 `zh-TW`、日本語 `ja`、Deutsch `de`、Français `fr`、Español `es`、Русский `ru`），支持中文/日文/西里尔/拉丁扩展信道名显示，可在电台 `MENU 0 7 1 3` 实时切换语言。
 - **蓝牙（BLE）无线 OTA 刷机**：支持通过 BLE 无线传输压缩固件镜像、断线后按扇区续传、双阶段校验与刷写。
@@ -49,7 +49,7 @@ Ferrite 官方优先接收 Issue 而非直接 PR（详见 [CONTRIBUTING.md](CONT
 本分支构建的 `.ffw` 使用 BH4RPN 独立签名密钥（Key ID `724DFD5969BFFC1B`，公钥见 [`minisign.pub`](minisign.pub)），与官方 Ferrite 密钥互相隔离：
 
 ```sh
-minisign -Vm ferrite-0.9.20-bh4rpn.ffw -P RWQb/L9pWf1NcsqBaF2vbSw04eRIrx73fqhBXwDz3B2FwMgaicwh5KHo
+minisign -Vm ferrite-0.9.21-bh4rpn.ffw -P RWQb/L9pWf1NcsqBaF2vbSw04eRIrx73fqhBXwDz3B2FwMgaicwh5KHo
 ```
 
 ## 安全声明 / Safety

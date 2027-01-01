@@ -131,26 +131,11 @@ pub const PICTURE_TIMES: ferrite_core::strtab::List = ferrite_core::strtab::List
 pub const PICTURE_MS: [u16; 3] = [2_500, 5_000, 10_000];
 /// 0 7 3 5 (VFO-18.3): how the airband's 8.33 kHz channels show: by ICAO channel name, or by frequency.
 pub const AIR_833: [&str; 2] = ["ICAO name", "Frequency"];
-/// Drive view (0 7 3 6, the RM-08's, `drive-view`): home's drive layout while moving (Auto), always, or never. Kept
-/// in [`Settings::spare_tokens`]' last byte ([`DRIVE_BYTE`]; zero, Auto, on the RT-950 and in older records).
-pub const DRIVE_VIEWS: ferrite_core::strtab::List = ferrite_core::strtab::List("Auto\0Always\0Never\0");
-/// [`DRIVE_VIEWS`]' byte in [`Settings::spare_tokens`] (the Bluetooth group's take the first 27, `z_bluetooth`).
-pub const DRIVE_BYTE: usize = 29;
 /// Official UPD-35 language toggle (`MENU 0 7 1 3`) in [`Settings::spare_tokens`]: 0 = use installed `FLNG` pack
-/// when present (else English), 1 = force built-in English. Keeps the v0.9.20 settings record length unchanged.
+/// when present (else English), 1 = force built-in English. Keeps the upstream settings record length unchanged.
 pub const LANG_BYTE: usize = 28;
 
 impl Settings {
-    /// 0 7 3 6's choice ([`DRIVE_VIEWS`]); a damaged byte reads Auto.
-    pub fn drive(&self) -> u8 {
-        let v = self.spare_tokens[DRIVE_BYTE];
-        if (v as usize) < DRIVE_VIEWS.len() { v } else { 0 }
-    }
-
-    pub fn set_drive(&mut self, v: u8) {
-        self.spare_tokens[DRIVE_BYTE] = v;
-    }
-
     /// 0 7 1 3: whether the installed UPD-35 `FLNG` language pack is enabled (default true; falls back to English
     /// when no pack is installed).
     pub fn lang_pack_enabled(&self) -> bool {
@@ -317,7 +302,8 @@ pub struct Settings {
     pub lpm: u8,
     pub lpm_below: u8,
     /// Unused, kept so the fields after it stay where older records have them: it held Bluetooth approval tokens
-    /// until decision 104 (PIN only). Saved as zeros.
+    /// until decision 104 (PIN only). Saved as zeros; on the RM-08 its Bluetooth group's, `z_bluetooth`, but for byte 29,
+    /// where RM-08 test builds kept a setting since gone: 0, 1 or 2 in their records, so not to be used again.
     pub spare_tokens: [u8; 30],
     /// 0 7 4 1: the screen goes dark after this ([`BACKLIGHT_TIMES`] index; 0 never).
     pub backlight: u8,

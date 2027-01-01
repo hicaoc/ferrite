@@ -45,7 +45,6 @@ pub mod chanscan;
 pub mod chfield;
 pub mod cw;
 pub mod data;
-pub mod drive;
 pub mod frames;
 pub mod gpsdata;
 pub mod keys;
@@ -73,9 +72,6 @@ pub mod words;
 #[cfg(feature = "bt-audio")]
 #[path = "ui/rm08/z_bluetooth.rs"]
 pub mod z_bluetooth;
-#[cfg(feature = "drive-view")]
-#[path = "ui/rm08/z_drive.rs"]
-mod z_drive;
 pub mod term;
 pub mod uistate;
 
@@ -539,8 +535,6 @@ pub struct App {
     last_input: u32,
     /// HOME-13: the last knob step, while home holds its heavier redraws ([`App::knob_busy`]).
     pub(crate) knob_at: Option<u32>,
-    /// 0 7 3 6's Auto: whether the GPS says the car moves ([`drive`]; the RM-08's drive view). Not saved.
-    pub(crate) drive: drive::Drive,
     paused_until: Option<u32>,
     /// The pause is the one after a transmission (WATCH-16): a key press ends it, a signal on the active slot
     /// extends it. The # pause (WATCH-6) is neither.
@@ -753,7 +747,6 @@ impl App {
             pin_wait_at: 0,
             last_input: 0,
             knob_at: None,
-            drive: drive::Drive::DEFAULT,
             paused_until: None,
             tx_pause: false,
             seen: 0,
@@ -1738,11 +1731,6 @@ impl App {
             self.last_input = now;
             return;
         }
-        // 0 7 3 6: front MENU + EXIT on home hide the RM-08's drive view for a passenger (a constant: not on the RT-950)
-        if self.drive_combo_down(key, now) {
-            self.last_input = now;
-            return;
-        }
         // LINK-20: a person's PTT during a remote transmission ends it, and does nothing else until let go.
         if self.local_ptt_down(key, now, store) {
             return;
@@ -2035,9 +2023,6 @@ impl App {
         if timeout.is_some_and(|t| now.wrapping_sub(self.last_input) >= t) {
             self.home_or_hf();
         }
-        if const { ferrite_ui::panel::W > ferrite_ui::panel::H } {
-            self.drive.step(now, store.data().fix().map(|f| f.speed_kmh)); // 0 7 3 6's Auto (a constant: not on the RT-950)
-        }
         self.aprs_tick(store.data());
         self.radio_tick(live);
         self.sat_tick(); // SAT-6, SAT-8, SAT-12
@@ -2116,6 +2101,8 @@ impl App {
         }
         let e = match keys::logical(e) {
             keys::Mapped::Key(e) => e,
+            // TX-22: nor does a key that opens a page of its own (hold "—", APRS) leave the Transmit screen
+            keys::Mapped::Open(_) if self.radio.keyed.is_some() => return,
             keys::Mapped::Open(d) => return self.open(d),
             keys::Mapped::Nothing => return,
         };
@@ -2123,9 +2110,16 @@ impl App {
         let home = matches!(self.screen, Screen::Home) && self.qmenu.is_none();
         let e = self.keys.home_exit(e, home, self.now);
         // DTMF-11, TX-22: while it transmits # and MENU are the digits # and A for as long as each is held: not the key
-        // lock or the options. (Hold BACK still goes home, KEY-5.)
-        if self.radio.keyed.is_some() && matches!(self.screen, Screen::Transmit(_)) && matches!(e.key, Key::Hash | Key::Menu) {
-            return;
+        // lock or the options. Hold BACK is a D as long, and leaves neither the Transmit screen nor a satellite's: every
+        // other screen would have to say the radio transmits (ferrite#935). A dialled call has no PTT to let go: hold
+        // BACK ends it (KEY-5).
+        if self.radio.keyed.is_some() {
+            let back = (e.key, e.press) == (Key::Exit, Long);
+            match self.screen {
+                Screen::Transmit(t) if matches!(e.key, Key::Hash | Key::Menu) || back && !t.dial => return,
+                Screen::Sat(_) if back => return,
+                _ => {}
+            }
         }
         if self.screen.modal() {
             return self.screen.key(self, e, store); // the PIN at power on, power off, a link write
@@ -2222,8 +2216,8 @@ impl App {
             self.back = [None; BACK_DEPTH];
             return;
         }
-        // TX-22: PTT up unkeys a transmission left with hold BACK; a dialled one has no PTT to let go, and HF mode's
-        // and a satellite's mode ends with its screen: unkeyed first
+        // TX-22: no key gets here with PTT held (hold BACK stays on the Transmit screen). A dialled call has no PTT to let
+        // go, and HF mode's and a satellite's mode ends with its screen: unkeyed first
         if matches!(self.screen, Screen::Transmit(t) if t.dial) || self.radio.keyed.is_some_and(|s| s as usize >= SLOTS) {
             self.ptt_released();
         }
