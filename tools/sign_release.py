@@ -164,13 +164,13 @@ def main():
         notes = [
             {
                 "version": args.version,
-                "date": "2026-12-31",
+                "date": "2027-01-01",
                 "markdown": "\n".join([
-                    "### BH4RPN Mod (Unofficial, built from Ferrite 0.9.20)",
+                    f"### BH4RPN Mod (Unofficial, built from Ferrite {args.version})",
+                    f"- Synced with upstream Ferrite v{args.version} (SSTV pictures over Bluetooth, RM-08 updates, settings & stability fixes)",
                     "- Official UPD-35 7-language packs in one `.ffw` (`zh-CN`, `zh-TW`, `ja`, `de`, `fr`, `es`, `ru`) with instant on-radio toggle (`MENU 0 7 1 3`)",
                     "- Universal 18x18 2-bit AA multilingual proportional font (5,176 base glyphs + per-language extra glyphs up to 7,325)",
                     "- Wireless Bluetooth OTA firmware updates with sector resume and `.ota_ram` two-pass verifier",
-                    "- Based on upstream Ferrite v0.9.20 (Dual scan, custom Boot picture BOOT-20)",
                 ]),
             }
         ]
